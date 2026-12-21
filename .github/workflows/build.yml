@@ -1,0 +1,33 @@
+# Tests and builds the mod. Pushing a tag like v0.8.0 also makes a release with the zip.
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    # an older system, so that the mod also runs on older ones
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - name: Pack the zip
+        run: |
+          mkdir -p out/fpv-drone
+          cp target/release/libfpv_drone.so mod.toml LICENSE out/fpv-drone/
+          cd out && zip -r ../grand-theft-drone-vi.zip fpv-drone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grand-theft-drone-vi
+          path: out
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" grand-theft-drone-vi.zip --repo "$GITHUB_REPOSITORY" --title "Grand Theft Drone VI $GITHUB_REF_NAME" --prerelease --generate-notes
