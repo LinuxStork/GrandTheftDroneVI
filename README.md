@@ -1,6 +1,6 @@
 # Grand Theft Drone VI
 
-Real FPV for GTA VI on [PengVIn](https://iris.radicle.network/z2K8fticzSEZb5PF9YDFk2GHY3V3b.git). Fly with your own RC radio or a gamepad, in free roam and in the game's drone races.
+Real FPV for GTA VI on [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b). Fly with your own RC radio or a gamepad, in free roam and in the game's drone races.
 
 - Own flight physics: rates, gravity, power, drag, and wind that follows the game's weather
 - In races it flies the game's own drone. In free roam it is an invisible camera drone you can start anywhere
