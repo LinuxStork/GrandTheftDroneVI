@@ -22,11 +22,13 @@ Made and tested with game version 1.0.2.1 and a Radiomaster Pocket. Other versio
    ~/.local/share/PengVIn/mods/fpv-drone/libfpv_drone.so
    ~/.local/share/PengVIn/mods/fpv-drone/mod.toml
    ```
-3. **With a radio**, start PengVIn with this set, or your sticks will also move your character:
+3. **With a radio**, start the game like this, or your sticks will also move your character:
 
    ```
-   SDL_GAMECONTROLLER_IGNORE_DEVICES=0x1209/0x4f54
+   SDL_GAMECONTROLLER_IGNORE_DEVICES=0x1209/0x4f54 ~/.local/share/PengVIn/current/pengvin run --game /path/to/GTA6
    ```
+
+   This is for EdgeTX radios. For another radio, run `lsusb` and use its ID: `1209:4f54` becomes `0x1209/0x4f54`. Gamepad players don't need this.
 
 ## Keys
 | Key | |
