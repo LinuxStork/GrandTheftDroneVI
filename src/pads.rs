@@ -1,33 +1,14 @@
-//! Radios and gamepads, read straight from Linux. This is the only file a port to another system has
-//! to replace: it keeps `Shared::devices` up to date from its own thread.
+//! Radios and gamepads, read straight from Linux. `pads_win.rs` does the same on Windows: each keeps
+//! `Shared::devices` up to date from its own thread.
 use std::fs::{File, OpenOptions, read_dir, read_to_string};
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Device {
-    /// The same each time this model is plugged in.
-    pub id: String,
-    pub name: String,
-    /// A gamepad: sticks that spring back and buttons that do not stay down. Otherwise a radio.
-    pub pad: bool,
-    /// -1..1, up and right as the device has them.
-    pub axes: Vec<f64>,
-    pub buttons: Vec<bool>,
-    /// Which axes are most likely roll, pitch, throttle and yaw, and whether they are reversed.
-    pub usual: [(usize, bool); 4],
-}
-#[derive(Default)]
-pub struct Shared {
-    pub devices: Mutex<Vec<Device>>,
-    /// The name of a controller this user may not read.
-    pub denied: Mutex<Option<String>>,
-    pub stop: AtomicBool,
-}
+pub use crate::device::{Device, Shared};
+use crate::device::Range;
 
 const NONBLOCK: i32 = 0o4000;
 unsafe extern "C" { fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32; }
@@ -60,18 +41,6 @@ fn usual(axes: &[u16], pad: bool) -> [(usize, bool); 4] {
     if !pad { return [(0, false), (1, false), (2, false), (3, false)].map(|(i, r)| (i.min(axes.len() - 1), r)); }
     let right = if axes.contains(&3) && axes.contains(&4) { (3, 4) } else { (2, 5) };
     [(at(right.0), false), (at(right.1), true), (at(1), true), (at(0), false)]
-}
-
-#[derive(Clone, Copy)]
-struct Range { low: i32, high: i32 }
-impl Range {
-    fn of(self, v: i32) -> f64 {
-        let (low, high, v) = (f64::from(self.low), f64::from(self.high), f64::from(v));
-        // the middle of 0..2047 is 1024, and of -32768..32767 it is 0
-        let middle = ((low + high + 1.0) / 2.0).floor();
-        let side = if v < middle { middle - low } else { high - middle };
-        if side <= 0.0 { 0.0 } else { ((v - middle) / side).clamp(-1.0, 1.0) }
-    }
 }
 
 struct Open { node: String, file: File, codes: (Vec<u16>, Vec<u16>), ranges: Vec<Range>, state: Device }
@@ -189,14 +158,6 @@ mod tests {
         // an Xbox pad
         let (axes, _) = controller("3003f", "7cdb000000000000 0 0 0 0", "0").expect("the pad");
         assert_eq!(usual(&axes, true), [(3, false), (4, true), (1, true), (0, false)]);
-    }
-    #[test]
-    fn ranges_have_their_middle_and_ends() {
-        for (low, middle, high) in [(0, 1024, 2047), (0, 128, 255), (-32768, 0, 32767)] {
-            let r = Range { low, high };
-            assert_eq!((r.of(low), r.of(middle), r.of(high), r.of(high + 9)), (-1.0, 0.0, 1.0, 1.0));
-        }
-        assert_eq!(Range { low: 0, high: 0 }.of(5), 0.0);
     }
     /// Shows what is plugged in, when the sandbox lets controllers through.
     #[test]

@@ -1,6 +1,6 @@
 # Grand Theft Drone VI
 
-Real FPV for GTA VI on [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b). Fly with your own RC radio or a gamepad, in free roam and in the game's drone races.
+Real FPV for GTA VI on [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b), and on Vodka and LARP through ViceHook. Fly with your own RC radio or a gamepad, in free roam and in the game's drone races.
 
 - Own flight physics: rates, gravity, power, drag, and wind that follows the game's weather
 - In races it flies the game's own drone. In free roam it is an invisible camera drone you can start anywhere
@@ -9,20 +9,21 @@ Real FPV for GTA VI on [PengVIn](https://radicle.network/nodes/iris.radicle.netw
 - Motor sound made by the mod, which follows the throttle
 
 ## What you need
-- Linux and a working PengVIn. Windows is not supported.
+- **PengVIn** (Linux), or **Vodka / LARP** with ViceHook.
 - An RC radio in USB Joystick mode (EdgeTX), or a gamepad.
 
 Made and tested with game version 1.0.2.1 and a Radiomaster Pocket. Other versions, radios and gamepads may work but have not been tested much.
 
-## Install
-1. Close the game.
-2. Download `grand-theft-drone-vi.zip` from this repo's **Releases** page and unpack it into `~/.local/share/PengVIn/mods/`. You should end up with:
+> **The Vodka / LARP version is new.** On Linux (under Proton) it works, but the menu and on-screen display look broken, as other ViceHook mods do there too. On Windows it has not been tested at all. The PengVIn version is the tested one.
+
+## Install on PengVIn
+1. Download `grand-theft-drone-vi.zip` from this repo's **Releases** page and unpack it into `~/.local/share/PengVIn/mods/`. You should end up with:
 
    ```
    ~/.local/share/PengVIn/mods/fpv-drone/libfpv_drone.so
    ~/.local/share/PengVIn/mods/fpv-drone/mod.toml
    ```
-3. **With a radio**, start the game like this, or your sticks will also move your character:
+2. **With a radio**, start the game like this, or your sticks will also move your character:
 
    ```
    SDL_GAMECONTROLLER_IGNORE_DEVICES=0x1209/0x4f54 ~/.local/share/PengVIn/current/pengvin run --game /path/to/GTA6
@@ -30,20 +31,34 @@ Made and tested with game version 1.0.2.1 and a Radiomaster Pocket. Other versio
 
    This is for EdgeTX radios. For another radio, run `lsusb` and use its ID: `1209:4f54` becomes `0x1209/0x4f54`. Gamepad players don't need this.
 
-## Keys
+Your settings are kept by PengVIn, and the keys can be changed in PengVIn's own key settings.
+
 | Key | |
 |---|---|
 | F10 | Start or stop flying |
 | Shift + F10 | Back to the launch spot |
 | F11 | Menu. Tab switches between Rates, OSD and Controls |
 
+## Install on Vodka or LARP
+1. You need `ViceHook.dll` in the `mods` folder beside `vodka.exe` (or LARP's). It comes with the Kerosene mod menu download.
+2. Download `grand-theft-drone-vi-vodka.zip` from the **Releases** page and put `GrandTheftDroneVI.asi` in the same `mods` folder, beside `ViceHook.dll`.
+3. The first start makes `GrandTheftDroneVI.ini` beside it. It holds the keys and all your settings: rates, display layout and controls. The menu writes it too, so edit it while the game is closed.
+
+Vodka uses F10 itself, so the keys are different here. Change them on the menu's **Keys** page (Enter, then the new key, Shift/Ctrl/Alt allowed), or in the `[keys]` part of the ini.
+
+| Key | |
+|---|---|
+| F2 | Start or stop flying |
+| Shift + F2 | Back to the launch spot |
+| F11 | Menu. Tab switches between Rates, OSD, Controls and Keys |
+
 Put the throttle down to arm, then up to fly.
 
 ## If your controller is not found
-F11, then Controls, says what is wrong. If Linux does not let you read it, your user needs access to `/dev/input`: most systems give that by themselves, some want you in the `input` group.
+F11, then Controls, says what is wrong. On PengVIn, if Linux does not let you read it, your user needs access to `/dev/input`: most systems give that by themselves, some want you in the `input` group.
 
 ## Build it yourself
-You need Rust 1.98 or newer. In this folder:
+You need Rust 1.98 or newer. For PengVIn, in this folder:
 
 ```
 cargo build --release
@@ -51,7 +66,14 @@ mkdir -p ~/.local/share/PengVIn/mods/fpv-drone
 cp target/release/libfpv_drone.so mod.toml ~/.local/share/PengVIn/mods/fpv-drone/
 ```
 
-The controller code is all in `src/pads.rs`, and `src/osd.rs`, `src/controls.rs` and `src/sim.rs` do not depend on PengVIn, for anyone who wants to port it before I do.
+For ViceHook, with the `x86_64-pc-windows-gnu` target and MinGW installed:
+
+```
+cargo build --release --target x86_64-pc-windows-gnu
+cp target/x86_64-pc-windows-gnu/release/fpv_drone.dll /path/to/vodka/mods/GrandTheftDroneVI.asi
+```
+
+Everything but `src/pengvin.rs` and `src/pads.rs` (PengVIn, Linux) and `src/vicehook.rs` and `src/pads_win.rs` (ViceHook, Windows) is shared, so another loader needs only those two files of its own.
 
 ## License
 GPL-3.0-or-later. Not affiliated with Rockstar Games or Take-Two. Contains no game files.

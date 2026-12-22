@@ -1,27 +1,37 @@
 //! FPV drone: a drone of our own, flown with an RC radio or a gamepad and seen
 //! through a script camera, with the player frozen meanwhile. While one of the game's own drones is in
 //! use (a race), that one is flown instead: it stays the game's, only its speed and tilt come from here.
+//!
+//! This file and the ones it names are the same for every program that runs the game; `pengvin.rs`
+//! (Linux) and `vicehook.rs` (Windows, and Proton: Vodka, LARP) connect them to one.
 mod controls;
+mod device;
+mod game;
+mod keys;
 mod look;
 mod osd;
-mod pads;
 mod sim;
 mod sound;
+#[cfg(any(windows, test))]
+mod settings;
+#[cfg(target_os = "linux")]
+mod pads;
+#[cfg(target_os = "linux")]
+mod pengvin;
+#[cfg(windows)]
+mod pads_win;
+#[cfg(windows)]
+mod vicehook;
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
-use pengvin_mod::actions::{ActionId, KeyChord};
-use pengvin_mod::input::{BLOCK_ALL_PAD, BLOCK_KEYBOARD, BLOCK_MOUSE, MOD_SHIFT, VK_A, VK_BACK, VK_D, VK_DOWN, VK_ESCAPE, VK_F10, VK_F11, VK_LEFT, VK_RETURN, VK_RIGHT, VK_S, VK_SPACE, VK_TAB, VK_UP, VK_W};
-use pengvin_mod::overlay::Overlay;
-use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
+use game::{Game, MOD_SHIFT, VK_A, VK_BACK, VK_D, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_S, VK_SPACE, VK_TAB, VK_UP, VK_W};
+use keys::Keys;
 use sim::{Drone, Input, Tune, V, add, axes, angles, dot, len, mul, qmul, rate, turn, wind};
 use controls::{Controls, Reading};
 use look::Look;
-use osd::{Key, Osd, Show, Status};
+use osd::{Canvas, Key, Osd, Show, Status};
 use sound::Sound;
 
 const PLAYER_PED_ID: u64 = 0x6471F11FF69D8A77;
@@ -70,7 +80,7 @@ type Number = (&'static str, &'static str, &'static str, f64, f64, f64, f64);
 const CENTRE: &str = "Degrees per second around the stick's centre: how direct it feels.";
 const MAX: &str = "Degrees per second at full stick.";
 const EXPO: &str = "Higher is softer in the middle of the stick.";
-const NUMBERS: [Number; 20] = [
+pub(crate) const NUMBERS: [Number; 20] = [
     ("roll_centre", "Roll centre", CENTRE, 70.0, 10.0, 500.0, 5.0),
     ("roll_max", "Roll max", MAX, 670.0, 100.0, 1500.0, 10.0),
     ("roll_expo", "Roll expo", EXPO, 0.0, 0.0, 1.0, 0.05),
@@ -131,8 +141,6 @@ fn vec3(r: [u64; 2]) -> V {
     [r[0] as u32, (r[0] >> 32) as u32, r[1] as u32].map(|b| f64::from(f32::from_bits(b)))
 }
 
-struct Ids { numbers: [u32; NUMBERS.len()], mute: u32 }
-
 struct Flight {
     drone: Drone,
     launch: (V, f64),
@@ -183,7 +191,7 @@ struct Taken {
 struct Landing { player: Ent, since: Instant }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Page { #[default] Rates, Osd, Controls }
+enum Page { #[default] Rates, Osd, Controls, Keys }
 
 #[derive(Default)]
 struct State {
@@ -203,26 +211,36 @@ struct State {
     page: Page,
     /// The screen's width over its height.
     wide: f32,
+    /// The mod's own keys, where the program does not keep them.
+    keys: Option<Keys>,
 }
 
-struct Fpv { host: Host, state: Mutex<State>, ids: OnceLock<Ids>, born: Instant, wind_from: f64, sound: Arc<sound::Shared>, player: Mutex<Option<JoinHandle<()>>>, pads: Arc<pads::Shared>, reader: Mutex<Option<JoinHandle<()>>> }
+pub(crate) struct Fpv<G: Game> {
+    pub game: G,
+    state: Mutex<State>,
+    born: Instant,
+    wind_from: f64,
+    /// What the sound thread plays, and the radios and gamepads the reader thread sees.
+    pub sound: Arc<sound::Shared>,
+    pub pads: Arc<device::Shared>,
+}
 
-impl Fpv {
+impl<G: Game> Fpv<G> {
+    pub fn new(game: G) -> Self {
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.subsec_millis());
+        Self { game, state: Mutex::default(), born: Instant::now(), wind_from: f64::from(seed) / 1000.0 * std::f64::consts::TAU,
+            sound: Arc::default(), pads: Arc::default() }
+    }
     fn lock(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
     fn call<const N: usize>(&self, hash: u64, args: &[u64]) -> Option<[u64; N]> {
-        let n = self.host.natives();
-        // SAFETY: called only from `tick`, on the title's script thread, with that native's cells.
-        n.exists(hash).then(|| unsafe { n.call::<N>(hash, args) }).flatten()
+        let mut out = [0; N];
+        self.game.native(hash, args, &mut out).then_some(out)
     }
-    fn run(&self, hash: u64, args: &[u64]) -> bool {
-        let n = self.host.natives();
-        // SAFETY: as in `call`.
-        n.exists(hash) && unsafe { n.call_void(hash, args) }
-    }
+    fn run(&self, hash: u64, args: &[u64]) -> bool { self.game.native(hash, args, &mut []) }
     fn yes(&self, hash: u64, args: &[u64]) -> bool { self.call::<1>(hash, args).is_some_and(|r| r[0] & 0xFF != 0) }
     fn say(&self, text: &str) {
-        self.host.log(LogLevel::Info, text);
-        self.host.toast(text, 4000);
+        self.game.log(text);
+        self.game.toast(text);
     }
 
     /// Where a line from `a` to `b` first meets something, and that surface's direction.
@@ -246,7 +264,7 @@ impl Fpv {
             .then(|| (at, mul(normal, 1.0 / size), o[3].0))
     }
 
-    fn log(&self, text: &str) { self.host.log(LogLevel::Info, text); }
+    fn log(&self, text: &str) { self.game.log(text); }
     fn get(&self, hash: u64, e: Ent) -> Option<V> {
         match hash {
             ROTATION => self.call::<2>(hash, &[e[0], e[1], 2]),
@@ -347,7 +365,7 @@ impl Fpv {
         if !self.make_cam(&mut f) { self.say("FPV: the game gave no camera."); return true; }
         s.landing = None;
         s.flight = Some(f);
-        self.say("FPV: flying the game's drone. Throttle down to arm, then up. F10 stops.");
+        self.say(&format!("FPV: flying the game's drone. Throttle down to arm, then up. {} stops.", self.game.fly_key()));
         true
     }
 
@@ -446,7 +464,7 @@ impl Fpv {
             self.run(CAM_BLUR, &[c, 0]);
             self.run(CAM_ACTIVE, &[c, 1]);
             self.run(RENDER_CAMS, &[1, 0, 0, 1, 0, 0]);
-            self.host.log(LogLevel::Info, &format!("camera {name}: {cam}"));
+            self.log(&format!("camera {name}: {cam}"));
             return true;
         }
         false
@@ -481,7 +499,7 @@ impl Fpv {
         self.run(INVINCIBLE, &[me[0], me[1], 1]);
         s.landing = None;
         s.flight = Some(f);
-        self.say("FPV: throttle down to arm. F10 stops.");
+        self.say(&format!("FPV: throttle down to arm. {} stops.", self.game.fly_key()));
     }
 
     fn stop(&self, s: &mut State, why: &str) {
@@ -541,12 +559,11 @@ impl Fpv {
     }
 
     fn fly(&self, s: &mut State, alive: bool) {
-        let (Some(ids), Reading { input: i, arm: wanted, .. }) = (self.ids.get(), s.now) else { return };
+        let Reading { input: i, arm: wanted, .. } = s.now;
         let Some(f) = &mut s.flight else { return };
         let own = f.taken.is_none();
-        self.host.input().block_title(if own { BLOCK_KEYBOARD | BLOCK_MOUSE | BLOCK_ALL_PAD } else { BLOCK_MOUSE | BLOCK_ALL_PAD });
+        self.game.block(own);
         if own { self.run(FREEZE, &[f.player[0], f.player[1], 1]); }
-        let c = self.host.config();
         let dt = f.last.elapsed().as_secs_f64().min(0.05);
         f.last = Instant::now();
         f.throttle = i.throttle;
@@ -568,13 +585,13 @@ impl Fpv {
             f.armed = true;
         }
 
-        let n = |i: usize| c.get_float(ids.numbers[i]);
+        let n = |i: usize| self.game.number(i);
         let shake = self.blow(f, n(WIND), n(EXTRA_WIND), dt);
         let tune = Tune {
             rates: std::array::from_fn(|a| std::array::from_fn(|k| n(a * 3 + k))),
             power: n(POWER), drag: n(DRAG), gravity: n(GRAVITY), wind: f.wind, shake,
         };
-        if !own && !self.fly_taken(f, i, tune, dt, c.get_bool(ids.mute)) { return self.stop(s, "FPV: the game took its drone away."); }
+        if !own && !self.fly_taken(f, i, tune, dt, self.game.mute()) { return self.stop(s, "FPV: the game took its drone away."); }
         let before = f.drone.pos;
         if own { f.drone.step(i, f.armed, tune, dt); }
         let moved = add(f.drone.pos, mul(before, -1.0));
@@ -633,7 +650,7 @@ impl Fpv {
         if !f.cam_ok && f.cam_made.elapsed().as_secs_f32() > 0.4 {
             let seen = self.call::<2>(CAM_COORD, &[]).map(vec3);
             f.cam_ok = seen.is_some_and(|p| len(add(p, mul(f.drone.pos, -1.0))) < 5.0);
-            self.host.log(LogLevel::Info, &format!("camera check: ok={} seen={seen:?} drone={:?}", f.cam_ok, f.drone.pos));
+            self.log(&format!("camera check: ok={} seen={seen:?} drone={:?}", f.cam_ok, f.drone.pos));
             if !f.cam_ok && !self.make_cam(f) { self.stop(s, "FPV: the game does not show the drone's camera."); }
         }
     }
@@ -646,8 +663,8 @@ impl Fpv {
         let alive = s.now.alive;
         s.toggle |= s.now.start;
         s.reset |= s.now.reset;
-        let game_look = s.flight.is_some() && self.ids.get().is_some_and(|ids| self.host.config().get_float(ids.numbers[LOOK]) > 0.5);
-        if game_look { s.look.show(self.host); } else { s.look.hide(self.host); }
+        let game_look = s.flight.is_some() && self.game.number(LOOK) > 0.5;
+        if game_look { s.look.show(&self.game); } else { s.look.hide(&self.game); }
         if std::mem::take(&mut s.toggle) {
             if s.flight.is_some() { self.stop(s, "FPV: stopped."); } else if ready {
                 if let Some(c) = &mut s.controls { c.disarm(); }
@@ -661,66 +678,66 @@ impl Fpv {
     }
 }
 
-impl Fpv {
-    fn set_rates(&self, ids: &Ids, to: [[f64; 3]; 3]) {
-        for (id, v) in ids.numbers.iter().zip(to.iter().flatten()) { self.host.config().set_float(*id, *v); }
+impl<G: Game> Fpv<G> {
+    fn set_rates(&self, to: [[f64; 3]; 3]) {
+        for (i, v) in to.iter().flatten().enumerate() { self.game.set_number(i, *v); }
     }
-    fn rates(&self, ids: &Ids) -> [[f64; 3]; 3] {
-        std::array::from_fn(|a| std::array::from_fn(|k| self.host.config().get_float(ids.numbers[a * 3 + k])))
+    fn rates(&self) -> [[f64; 3]; 3] {
+        std::array::from_fn(|a| std::array::from_fn(|k| self.game.number(a * 3 + k)))
     }
-    fn change(&self, ids: &Ids, row: usize, way: f64, fast: bool) {
+    fn change(&self, row: usize, way: f64, fast: bool) {
         if row == 0 {
             let n = PRESETS.len();
-            let next = match (preset(self.rates(ids)), way > 0.0) {
+            let next = match (preset(self.rates()), way > 0.0) {
                 (Some(i), true) => (i + 1) % n,
                 (Some(i), false) => (i + n - 1) % n,
                 (None, _) => 1,
             };
-            return self.set_rates(ids, PRESETS[next].1);
+            return self.set_rates(PRESETS[next].1);
         }
         let (_, _, _, _, lo, hi, step) = NUMBERS[row - 1];
-        let (id, c) = (ids.numbers[row - 1], self.host.config());
-        c.set_float(id, moved(c.get_float(id), way * if fast { 5.0 } else { 1.0 }, lo, hi, step));
+        let i = row - 1;
+        self.game.set_number(i, moved(self.game.number(i), way * if fast { 5.0 } else { 1.0 }, lo, hi, step));
     }
 
-    fn draw_menu(&self, o: &Overlay, ids: &Ids, row: usize, active: bool) {
-        let k = (o.height / 1080.0).max(0.75);
+    fn draw_menu(&self, o: &dyn Canvas, row: usize, active: bool) {
+        let k = osd::scale(o);
         let (white, grey, blue) = ([0.95, 0.96, 0.98, 1.0], [0.65, 0.69, 0.75, 1.0], [0.35, 0.72, 1.0, 1.0]);
         let colours = [[1.0, 0.45, 0.4, 1.0], [0.45, 0.9, 0.55, 1.0], [0.4, 0.65, 1.0, 1.0]];
         let (x, y, line) = (40.0 * k, 90.0 * k, 29.0 * k);
         let (wide, rows) = (400.0 * k, NUMBERS.len() + 1);
         let tall = 56.0 * k + line * rows as f32 + 84.0 * k;
         o.rect(x, y, wide, tall, [0.04, 0.05, 0.07, 0.88], 10.0 * k);
-        o.text(x + 18.0 * k, y + 14.0 * k, "GRAND THEFT DRONE VI", 1.2 * k, white, 0);
-        let rates = self.rates(ids);
+        o.text(x + 18.0 * k, y + 14.0 * k, "GRAND THEFT DRONE VI", 1.2 * k, white);
+        let rates = self.rates();
         for r in 0..rows {
             let top = y + 52.0 * k + line * r as f32;
             if r == row && active { o.rect(x + 8.0 * k, top - 3.0 * k, wide - 16.0 * k, line - 2.0 * k, [0.35, 0.72, 1.0, 0.22], 5.0 * k); }
             let (name, value) = if r == 0 {
                 ("Rates preset", preset(rates).map_or("Custom", |i| PRESETS[i].0).to_owned())
             } else {
-                let (n, v) = (NUMBERS[r - 1], self.host.config().get_float(ids.numbers[r - 1]));
+                let (n, v) = (NUMBERS[r - 1], self.game.number(r - 1));
                 (n.1, if [LOOK, AIR_SOUND].contains(&(r - 1)) { if v > 0.5 { "On" } else { "Off" }.to_owned() } else if n.6 < 1.0 { format!("{v:.2}") } else { format!("{v:.0}") })
             };
             let value = if r == row && active { format!("<  {value}  >") } else { value };
             let colour = if r == row && active { white } else if (1..10).contains(&r) { colours[(r - 1) / 3] } else { grey };
-            o.text(x + 18.0 * k, top, name, 0.95 * k, colour, 0);
+            o.text(x + 18.0 * k, top, name, 0.95 * k, colour);
             let tw = o.measure(&value, 0.95 * k).0;
-            o.text(x + wide - 18.0 * k - tw, top, &value, 0.95 * k, if r == row && active { blue } else { white }, 0);
+            o.text(x + wide - 18.0 * k - tw, top, &value, 0.95 * k, if r == row && active { blue } else { white });
         }
         let foot = y + 60.0 * k + line * rows as f32;
         let about = if row == 0 { "Sets all nine rates at once." } else { NUMBERS[row - 1].2 };
-        for (i, part) in wrap(about, 48).iter().enumerate() { o.text(x + 18.0 * k, foot + 20.0 * k * i as f32, part, 0.75 * k, white, 0); }
-        o.text(x + 18.0 * k, foot + 46.0 * k, if active { "Arrows change, Shift = faster, Backspace = default, Tab = OSD" } else { "Tab = edit these" }, 0.7 * k, grey, 0);
+        for (i, part) in wrap(about, 48).iter().enumerate() { o.text(x + 18.0 * k, foot + 20.0 * k * i as f32, part, 0.75 * k, white); }
+        o.text(x + 18.0 * k, foot + 46.0 * k, if active { "Arrows change, Shift = faster, Backspace = default, Tab = OSD" } else { "Tab = edit these" }, 0.7 * k, grey);
 
         // the rate curves: stick from centre to full, against degrees per second
         let (px, py, size) = (x + wide + 14.0 * k, y, 260.0 * k);
         o.rect(px, py, size, size + 34.0 * k, [0.04, 0.05, 0.07, 0.88], 10.0 * k);
         let most = rates.iter().map(|r| r[1].max(r[0])).fold(100.0, f64::max);
-        o.text(px + 14.0 * k, py + 10.0 * k, &format!("{most:.0} deg/s at full stick"), 0.75 * k, grey, 0);
+        o.text(px + 14.0 * k, py + 10.0 * k, &format!("{most:.0} deg/s at full stick"), 0.75 * k, grey);
         let (gx, gy, g) = (px + 14.0 * k, py + 34.0 * k, size - 28.0 * k);
-        o.line(gx, gy + g, gx + g, gy + g, grey, k);
-        o.line(gx, gy, gx, gy + g, grey, k);
+        o.line((gx, gy + g), (gx + g, gy + g), grey, k);
+        o.line((gx, gy), (gx, gy + g), grey, k);
         for (r, colour) in rates.iter().zip(colours) {
             let point = |i: i32| {
                 let s = f64::from(i) / 24.0;
@@ -728,30 +745,22 @@ impl Fpv {
             };
             for i in 0..24 {
                 let (a, b) = (point(i), point(i + 1));
-                o.line(a.0, a.1, b.0, b.1, colour, 2.5 * k);
+                o.line((a.0, a.1), (b.0, b.1), colour, 2.5 * k);
             }
         }
     }
 }
-/// The display's drawing, on this loader's overlay.
-struct Screen<'a>(&'a Overlay);
-impl osd::Canvas for Screen<'_> {
-    fn size(&self) -> (f32, f32) { (self.0.width, self.0.height) }
-    fn rect(&self, x: f32, y: f32, w: f32, h: f32, colour: [f32; 4], round: f32) { self.0.rect(x, y, w, h, colour, round); }
-    fn line(&self, a: (f32, f32), b: (f32, f32), colour: [f32; 4], thick: f32) { self.0.line(a.0, a.1, b.0, b.1, colour, thick); }
-    fn text(&self, x: f32, y: f32, text: &str, size: f32, colour: [f32; 4]) { self.0.text(x, y, text, size, colour, 0); }
-    fn measure(&self, text: &str, size: f32) -> (f32, f32) { self.0.measure(text, size) }
-}
-impl Fpv {
-    fn devices(&self) -> Vec<pads::Device> { self.pads.devices.lock().unwrap_or_else(|e| e.into_inner()).clone() }
-    fn controls_file(&self) -> String { format!("{}/controls.txt", self.host.data_dir()) }
-    fn load_controls(&self) -> Controls { Controls::load(&std::fs::read_to_string(self.controls_file()).unwrap_or_default()) }
+impl<G: Game> Fpv<G> {
+    fn devices(&self) -> Vec<device::Device> { self.pads.devices.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+    fn load_controls(&self) -> Controls { Controls::load(&self.game.load("controls")) }
     fn keep_controls(&self, c: &Controls) {
-        if let Err(why) = std::fs::write(self.controls_file(), c.save()) { self.log(&format!("the controls were not saved: {why}")); }
+        if !self.game.keep("controls", &c.save()) { self.log("the controls were not saved"); }
     }
-    fn osd_file(&self) -> String { format!("{}/osd.txt", self.host.data_dir()) }
     fn keep_osd(&self, osd: &Osd) {
-        if let Err(why) = std::fs::write(self.osd_file(), osd.save()) { self.log(&format!("the display's layout was not saved: {why}")); }
+        if !self.game.keep("osd", &osd.save()) { self.log("the display's layout was not saved"); }
+    }
+    fn keep_keys(&self, keys: &Keys) {
+        if !self.game.keep("keys", &keys.save()) { self.log("the keys were not saved"); }
     }
 }
 fn show(f: &Flight, live: bool) -> Show {
@@ -785,57 +794,56 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-impl NativeMod for Fpv {
-    const HAS_OVERLAY: bool = true;
-    const HAS_KEY_LISTENER: bool = true;
-
-    fn init(host: Host) -> Result<Self, String> {
-        host.log(LogLevel::Info, "Grand Theft Drone VI 0.8.0: F10 flies, F11 opens the menu");
-        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.subsec_millis());
-        Ok(Self { host, state: Mutex::default(), ids: OnceLock::new(), born: Instant::now(), wind_from: f64::from(seed) / 1000.0 * std::f64::consts::TAU,
-            sound: Arc::new(sound::Shared { now: Mutex::default(), stop: AtomicBool::new(false) }), player: Mutex::default(), pads: Arc::default(), reader: Mutex::default() })
+impl<G: Game> Fpv<G> {
+    /// What one of the program's keys for the mod does, where it keeps them (PengVIn).
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn fly_pressed(&self) { self.lock().toggle = true; }
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn reset_pressed(&self) { self.lock().reset = true; }
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn menu_pressed(&self) {
+        let mut s = self.lock();
+        s.menu = if s.menu.is_some() { None } else { Some(s.row) };
     }
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn menu_open(&self) -> bool { self.lock().menu.is_some() }
 
-    fn register(&self, host: Host) -> Result<(), String> {
-        let (user, c) = (std::ptr::from_ref(self) as usize, host.config());
-        let mut numbers = [0; NUMBERS.len()];
-        for (id, (key, name, about, d, lo, hi, step)) in numbers.iter_mut().zip(NUMBERS) {
-            *id = c.register_float(key, name, about, d, lo, hi, step, None, 0).ok_or(format!("setting {key}"))?;
-        }
-        let ids = Ids {
-            numbers,
-            mute: c.register_bool("mute_gta", "Mute GTA's drone", "In races, switches the game's drone engine off while you fly, for its sound.", true, None, 0).ok_or("setting mute_gta")?,
-        };
-        let _ = self.ids.set(ids);
-        host.actions().action("fly", "Start or stop the drone").description("Starts the FPV drone where you stand.")
-            .default_key(KeyChord::new(VK_F10, 0)).on_trigger(on_fly, user).ok_or("could not register F10")?;
-        host.actions().action("reset", "Back to the launch spot").description("Puts the drone back where it started.")
-            .default_key(KeyChord::new(VK_F10, MOD_SHIFT)).on_trigger(on_reset, user).ok_or("could not register Shift+F10")?;
-        let shared = self.sound.clone();
-        match std::thread::Builder::new().name("fpv-drone-sound".into()).spawn(move || sound::run(host, shared)) {
-            Ok(t) => *self.player.lock().unwrap_or_else(|e| e.into_inner()) = Some(t),
-            Err(why) => host.log(LogLevel::Info, &format!("no sound: {why}")),
-        }
-        let shared = self.pads.clone();
-        match std::thread::Builder::new().name("fpv-drone-pads".into()).spawn(move || pads::run(&shared)) {
-            Ok(t) => *self.reader.lock().unwrap_or_else(|e| e.into_inner()) = Some(t),
-            Err(why) => host.log(LogLevel::Info, &format!("no controllers: {why}")),
-        }
-        host.actions().action("menu", "Rates and wind menu").description("Opens the drone's rates, gravity and wind.")
-            .default_key(KeyChord::new(VK_F11, 0)).on_trigger(on_menu, user).ok_or("could not register F11")?;
-        Ok(())
-    }
-
-    fn on_key(&self, vk: u8, down: bool, _repeats: u16, modifiers: u8) -> bool {
+    /// A key going down (or repeating). True: it was for the mod, and the game should not have it.
+    pub fn key(&self, vk: u8, down: bool, modifiers: u8) -> bool {
         if !down { return false; }
         let mut s = self.lock();
-        let (Some(row), Some(ids)) = (s.menu, self.ids.get()) else { return false };
         let s = &mut *s;
-        let busy = s.osd.as_ref().is_some_and(Osd::moving) || s.controls.as_ref().is_some_and(Controls::listening);
-        if vk == VK_TAB {
-            if !busy { s.page = match s.page { Page::Rates => Page::Osd, Page::Osd => Page::Controls, Page::Controls => Page::Rates }; }
+        if G::OWN_KEYS {
+            let keys = s.keys.get_or_insert_with(|| Keys::load(&self.game.load("keys")));
+            let binding = s.menu.is_some() && s.page == Page::Keys && keys.listening();
+            match keys.pressed(vk, modifiers) {
+                Some(_) if binding => {}
+                Some(keys::FLY) => { s.toggle = true; return true; }
+                Some(keys::RESET) => { s.reset = true; return true; }
+                Some(_) => { s.menu = if s.menu.is_some() { None } else { Some(s.row) }; return true; }
+                None => {}
+            }
+        }
+        let Some(row) = s.menu else { return false };
+        let busy = s.osd.as_ref().is_some_and(Osd::moving) || s.controls.as_ref().is_some_and(Controls::listening)
+            || s.keys.as_ref().is_some_and(Keys::listening);
+        if vk == VK_TAB && modifiers == 0 && !busy {
+            s.page = match s.page {
+                Page::Rates => Page::Osd,
+                Page::Osd => Page::Controls,
+                Page::Controls if G::OWN_KEYS => Page::Keys,
+                _ => Page::Rates,
+            };
             return true;
         }
+        if s.page == Page::Keys {
+            let Some(keys) = &mut s.keys else { return false };
+            let leave = vk == VK_ESCAPE && !keys.listening();
+            if keys.key(vk, modifiers) { self.keep_keys(keys); }
+            if leave { s.menu = None; }
+            return true;
+        }
+        if vk == VK_TAB { return true; }
         if s.page != Page::Rates {
             let key = match vk {
                 VK_UP | VK_W => Key::Up,
@@ -862,10 +870,10 @@ impl NativeMod for Fpv {
         match vk {
             VK_UP => s.menu = Some((row + rows - 1) % rows),
             VK_DOWN => s.menu = Some((row + 1) % rows),
-            VK_LEFT => self.change(ids, row, -1.0, modifiers & MOD_SHIFT != 0),
-            VK_RIGHT => self.change(ids, row, 1.0, modifiers & MOD_SHIFT != 0),
-            VK_BACK if row > 0 => { self.host.config().set_float(ids.numbers[row - 1], NUMBERS[row - 1].3); }
-            VK_BACK => self.set_rates(ids, PRESETS[1].1),
+            VK_LEFT => self.change(row, -1.0, modifiers & MOD_SHIFT != 0),
+            VK_RIGHT => self.change(row, 1.0, modifiers & MOD_SHIFT != 0),
+            VK_BACK if row > 0 => self.game.set_number(row - 1, NUMBERS[row - 1].3),
+            VK_BACK => self.set_rates(PRESETS[1].1),
             VK_ESCAPE => s.menu = None,
             _ => return false,
         }
@@ -873,14 +881,16 @@ impl NativeMod for Fpv {
         true
     }
 
-    fn tick(&self, _frame: u32, _dt: f64, player_ready: bool) { self.step(player_ready); }
+    /// Once a frame, on the game's script thread.
+    pub fn tick(&self, player_ready: bool) { self.step(player_ready); }
 
-    fn overlay(&self, o: &Overlay) {
+    /// Once a frame, after `tick`: what the mod shows over the picture.
+    pub fn draw(&self, c: &dyn Canvas) {
         let mut s = self.lock();
         let s = &mut *s;
-        let c = Screen(o);
-        s.wide = o.width / o.height.max(1.0);
-        let osd = s.osd.get_or_insert_with(|| Osd::load(&std::fs::read_to_string(self.osd_file()).unwrap_or_default()));
+        let (w, h) = c.size();
+        s.wide = w / h.max(1.0);
+        let osd = s.osd.get_or_insert_with(|| Osd::load(&self.game.load("osd")));
         let controls = s.controls.get_or_insert_with(|| self.load_controls());
         if s.menu.is_none() { controls.settle(); }
         let devices = if s.menu.is_some() { self.devices() } else { Vec::new() };
@@ -891,44 +901,28 @@ impl NativeMod for Fpv {
             self.keep_osd(osd);
         }
         let editing = s.menu.is_some() && s.page == Page::Osd;
-        if let Some(f) = &s.flight { osd.draw(&c, &show(f, s.now.alive), editing); } else if editing { osd.draw(&c, &Show::example(), true); }
+        if let Some(f) = &s.flight { osd.draw(c, &show(f, s.now.alive), editing); } else if editing { osd.draw(c, &Show::example(), true); }
         // the lists would cover what is being moved
-        if let (Some(row), Some(ids), false) = (s.menu, self.ids.get(), osd.moving()) {
-            if s.page == Page::Controls {
-                controls.panel(&c, &devices, self.pads.denied.lock().unwrap_or_else(|e| e.into_inner()).as_deref());
-            } else { self.draw_menu(o, ids, row, s.page == Page::Rates); }
-            osd.panel(&c, s.page == Page::Osd);
-            let k = osd::scale(&c);
-            for (i, (page, name)) in [(Page::Rates, "RATES"), (Page::Osd, "OSD"), (Page::Controls, "CONTROLS")].into_iter().enumerate() {
+        if s.menu.is_none() && let Some(keys) = &mut s.keys { keys.settle(); }
+        if let (Some(row), false) = (s.menu, osd.moving()) {
+            match s.page {
+                Page::Controls => controls.panel(c, &devices, self.pads.denied.lock().unwrap_or_else(|e| e.into_inner()).as_deref()),
+                Page::Keys => s.keys.get_or_insert_with(|| Keys::load(&self.game.load("keys"))).panel(c),
+                _ => self.draw_menu(c, row, s.page == Page::Rates),
+            }
+            osd.panel(c, s.page == Page::Osd);
+            let k = osd::scale(c);
+            let pages: &[(Page, &str)] = if G::OWN_KEYS { &[(Page::Rates, "RATES"), (Page::Osd, "OSD"), (Page::Controls, "CONTROLS"), (Page::Keys, "KEYS")] }
+                else { &[(Page::Rates, "RATES"), (Page::Osd, "OSD"), (Page::Controls, "CONTROLS")] };
+            for (i, &(page, name)) in pages.iter().enumerate() {
                 let (x, on) = ((40.0 + 130.0 * i as f32) * k, s.page == page);
-                o.rect(x, 50.0 * k, 122.0 * k, 32.0 * k, if on { [0.12, 0.33, 0.5, 0.95] } else { [0.04, 0.05, 0.07, 0.88] }, 6.0 * k);
-                let tw = o.measure(name, 0.85 * k).0;
-                o.text(x + (122.0 * k - tw) / 2.0, 57.0 * k, name, 0.85 * k, if on { osd::WHITE } else { osd::GREY }, 0);
+                c.rect(x, 50.0 * k, 122.0 * k, 32.0 * k, if on { [0.12, 0.33, 0.5, 0.95] } else { [0.04, 0.05, 0.07, 0.88] }, 6.0 * k);
+                let tw = c.measure(name, 0.85 * k).0;
+                c.text(x + (122.0 * k - tw) / 2.0, 57.0 * k, name, 0.85 * k, if on { osd::WHITE } else { osd::GREY });
             }
         }
     }
-
-    fn shutdown(&self) {
-        self.pads.stop.store(true, Ordering::Release);
-        let reader = self.reader.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(t) = reader { let _ = t.join(); }
-        self.sound.stop.store(true, Ordering::Release);
-        let player = self.player.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(t) = player { let _ = t.join(); }
-    }
 }
-
-fn press(user: usize, set: fn(&mut State)) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the live `Fpv` registered in `register`.
-        if let Some(m) = unsafe { (user as *const Fpv).as_ref() } { set(&mut m.lock()); }
-    }));
-}
-unsafe extern "C" fn on_fly(user: usize, _id: ActionId) { press(user, |s| s.toggle = true); }
-unsafe extern "C" fn on_menu(user: usize, _id: ActionId) { press(user, |s| s.menu = if s.menu.is_some() { None } else { Some(s.row) }); }
-unsafe extern "C" fn on_reset(user: usize, _id: ActionId) { press(user, |s| s.reset = true); }
-
-declare_mod!(Fpv);
 
 #[cfg(test)]
 mod tests {

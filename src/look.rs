@@ -1,6 +1,6 @@
 //! The game's own look for its drones' camera: a colour cycle and a screen effect, as its script
 //! switched them on in a Top Fun race (seen there on 2026-12-21, build 1.0.2.1).
-use pengvin_mod::Host;
+use crate::game::Game;
 
 const CYCLE: u32 = 0x03AB_85B6;
 /// What the game calls that cycle once it is set.
@@ -27,22 +27,20 @@ pub struct Look {
     effect: bool,
 }
 impl Look {
-    fn call(host: Host, hash: u64, args: &[u64]) -> u64 {
-        let n = host.natives();
-        // SAFETY: on the script thread, with that native's cells.
-        let r = if n.exists(hash) { unsafe { n.call::<1>(hash, args) } } else { None };
-        r.map_or(0, |r| r[0])
+    fn call(host: &impl Game, hash: u64, args: &[u64]) -> u64 {
+        let mut r = [0];
+        if host.native(hash, args, &mut r) { r[0] } else { 0 }
     }
-    fn index(host: Host) -> i32 { Self::call(host, INDEX, &[]) as i32 }
-    fn plays(host: Host) -> bool { Self::call(host, PLAYING, &[u64::from(EFFECT)]) & 0xFF != 0 }
+    fn index(host: &impl Game) -> i32 { Self::call(host, INDEX, &[]) as i32 }
+    fn plays(host: &impl Game) -> bool { Self::call(host, PLAYING, &[u64::from(EFFECT)]) & 0xFF != 0 }
 
     /// Switches on what the game is not showing already.
-    pub fn show(&mut self, host: Host) {
+    pub fn show(&mut self, host: &impl Game) {
         if std::mem::replace(&mut self.shown, true) { return; }
         let before = Self::index(host);
         if before != CYCLE_INDEX {
             let mut b = [0u8; 4];
-            let read = host.memory().read(host.title_base() + STRENGTH_SLOT, &mut b);
+            let read = host.read(STRENGTH_SLOT, &mut b);
             let strength = Some(f32::from_le_bytes(b)).filter(|v| read && v.is_finite()).map_or(1.0, |v| v.clamp(0.0, 1.0));
             Self::call(host, SET, &[u64::from(CYCLE)]);
             Self::call(host, STRENGTH, &[u64::from(1.0f32.to_bits())]);
@@ -55,15 +53,15 @@ impl Look {
     }
 
     /// Puts back what was there, unless the game changed it meanwhile.
-    pub fn hide(&mut self, host: Host) {
+    pub fn hide(&mut self, host: &impl Game) {
         if !std::mem::take(&mut self.shown) { return; }
         if std::mem::take(&mut self.effect) && Self::plays(host) { Self::call(host, STOP, &[u64::from(EFFECT)]); }
         let Some((ours, before, strength)) = self.cycle.take() else { return };
         if ours == before || Self::index(host) != ours { return; }
         Self::call(host, CLEAR, &[]);
         if before >= 0 && Self::index(host) == -1 {
-            // SAFETY: the slot was just emptied by the game's own native, and gets back the value it had.
-            if unsafe { host.memory().write(host.title_base() + INDEX_SLOT, &before.to_le_bytes()) } {
+            // the slot was just emptied by the game's own native, and gets back the value it had
+            if host.write(INDEX_SLOT, &before.to_le_bytes()) {
                 Self::call(host, STRENGTH, &[u64::from(strength.to_bits())]);
             }
         }

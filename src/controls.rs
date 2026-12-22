@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use crate::osd::{BLUE, Canvas, Colour, GREEN, GREY, Key, PANEL, RED, WHITE, scale};
-use crate::pads::Device;
+use crate::device::Device;
 use crate::sim::Input;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -140,11 +140,14 @@ impl Controls {
     /// The chosen controller; without a choice a radio before a gamepad.
     fn device<'a>(&self, all: &'a [Device]) -> Option<&'a Device> {
         match &self.pick {
-            Some(id) => all.iter().find(|d| d.id == *id),
+            Some(id) => all.iter().find(|d| d.id == *id).or_else(|| all.iter().find(|d| same_model(&d.id, id))),
             None => all.iter().find(|d| !d.pad).or(all.first()),
         }
     }
-    fn setup(&self, d: &Device) -> Setup { self.setups.get(&d.id).cloned().unwrap_or_else(|| Setup::of(d)) }
+    fn setup(&self, d: &Device) -> Setup {
+        let kept = self.setups.get(&d.id).or_else(|| self.setups.iter().find(|(id, _)| same_model(id, &d.id)).map(|(_, s)| s));
+        kept.cloned().unwrap_or_else(|| Setup::of(d))
+    }
     pub fn listening(&self) -> bool { self.listen.is_some() }
     pub fn settle(&mut self) { self.listen = None; }
     /// A new flight starts with a gamepad's arm button off.
@@ -311,6 +314,13 @@ fn shorten(text: &str, most: usize) -> String {
     if text.chars().count() <= most { text.to_owned() } else { text.chars().take(most - 2).chain("..".chars()).collect() }
 }
 
+/// Two ids of the same model, by the USB numbers at their end: Linux and Windows name a device
+/// a little differently.
+fn same_model(a: &str, b: &str) -> bool {
+    let usb = |id: &str| id.rsplit_once(' ').map(|(_, n)| n.to_ascii_lowercase()).filter(|n| n.len() == 9 && n.as_bytes()[4] == b':');
+    usb(a).is_some() && usb(a) == usb(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,6 +398,17 @@ mod tests {
         assert_eq!(again.device(&all).unwrap().id, "G 3:4");
         assert!(again.device(&all[..1]).is_none(), "another one does not take over");
         assert!(Controls::load("R 1:2\tsticks 0+ 1+\nnonsense\nX\tsticks é + + + 0 1 é b aa\nY\tsticks 0+ 1+ 2+ 3+ 0 1 a1:NaN none none\n").setups.is_empty());
+    }
+    #[test]
+    fn the_same_model_under_another_name_keeps_its_setup() {
+        let mut linux = radio();
+        linux.id = "EdgeTX Radiomaster Pocket Joystick 1209:4f54".into();
+        let mut windows = linux.clone();
+        windows.id = "EdgeTX Radiomaster Pocket 1209:4F54".into();
+        let c = Controls::load(&format!("use\t{}\n{}\tsticks 0+ 1+ 2+ 3+ 0 1 a4:1.00 none none\n", linux.id, linux.id));
+        assert_eq!(c.device(&[gamepad(), windows.clone()]).map(|d| &d.id), Some(&windows.id));
+        assert_eq!(c.setup(&windows).switches[0], Some(Switch::Axis(4, 1.0)));
+        assert!(!same_model("R 1:2", "G 1:2") && !same_model("a", "a"), "the test devices' short ids are not USB numbers");
     }
     #[test]
     fn picture() {

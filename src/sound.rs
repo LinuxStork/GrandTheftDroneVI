@@ -1,13 +1,11 @@
 //! The drone's sound, made from what its motors do: no recordings. Four motors with three-blade props,
-//! the air rushing past, and knocks. `Synth` is pure; `run` feeds it to the host's audio stream.
+//! the air rushing past, and knocks. `Synth` is pure; each runner's sound thread plays it.
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+use std::time::Instant;
 
-use pengvin_mod::Host;
-
-const RATE: f32 = 48_000.0;
+pub const RATE: f32 = 48_000.0;
 /// Turns per second at full throttle and at idle: a 5 inch drone's 28,000 and 4,500 rpm.
 const FULL: f32 = 467.0;
 const IDLE: f32 = 75.0;
@@ -125,42 +123,12 @@ impl Synth {
     }
 }
 
+#[derive(Default)]
 pub struct Shared {
     /// What to sound like, and when that was last said: the game says it every frame, so a pause is quiet.
     pub now: Mutex<(Sound, Option<Instant>)>,
+    #[cfg_attr(windows, allow(dead_code))]
     pub stop: AtomicBool,
-}
-
-/// The audio thread: keeps about 40 ms queued while there is something to hear.
-pub fn run(host: Host, shared: Arc<Shared>) {
-    const BLOCK: usize = 256;
-    const AHEAD: usize = 2048;
-    let (audio, mut synth, mut stream) = (host.audio(), Synth::new(), None);
-    let mut block = [0.0f32; BLOCK * 2];
-    let mut retry = Instant::now();
-    while !shared.stop.load(Ordering::Acquire) {
-        let (sound, said) = *shared.now.lock().unwrap_or_else(|e| e.into_inner());
-        let heard = said.is_some_and(|t| t.elapsed() < Duration::from_millis(200));
-        if !heard && synth.silent() {
-            std::thread::sleep(Duration::from_millis(30));
-            continue;
-        }
-        if stream.is_none() && Instant::now() >= retry {
-            stream = audio.stream_open(RATE as u32, 2, 1.0);
-            retry = Instant::now() + Duration::from_secs(3);
-            host.log(pengvin_mod::LogLevel::Info, &format!("sound: stream {stream:?}"));
-        }
-        if let Some(h) = stream {
-            // bounded, in case the queue is not counted
-            for _ in 0..AHEAD / BLOCK {
-                if audio.stream_queued(h) >= AHEAD { break; }
-                synth.fill(sound, heard, &mut block);
-                if audio.stream_write(h, &block) == 0 { break; }
-            }
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    if let Some(h) = stream { audio.stream_close(h); }
 }
 
 #[cfg(test)]
