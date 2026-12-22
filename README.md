@@ -15,7 +15,7 @@ Real FPV for GTA VI on [PengVIn](https://radicle.network/nodes/iris.radicle.netw
 
 Made and tested with game version 1.0.2.1 and a Radiomaster Pocket. Other versions, radios and gamepads may work but have not been tested much.
 
-> **The Vodka / LARP version is new.** It is tested on Linux, in Vodka and in LARP under Proton. On Windows it works the same way but has not been tested yet: please open an issue and say if it works for you.
+> **The Vodka / LARP version is new.** It is tested on Linux, in Vodka and in LARP under Proton, with ViceHook 0.29.2. On Windows it has not been tested yet: please open an issue and say if it works for you.
 
 ## Install on PengVIn
 1. Download `grand-theft-drone-vi.zip` from this repo's **Releases** page and unpack it into `~/.local/share/PengVIn/mods/`. You should end up with:
@@ -44,7 +44,7 @@ Your settings are kept by PengVIn, and the keys can be changed in PengVIn's own 
 1. You need `ViceHook.dll` in the `mods` folder beside `vodka.exe` (or LARP's). If you already use the Kerosene mod menu, you have it. If not, get it from either place:
    - **ViceHook:** on its [releases page](https://github.com/0x000NULL/vicehook/releases/latest), download `ViceHook-<version>-windows-x64.zip` (the big one; the other zips are for developers). Open it and copy only `bin/ViceHook.dll` into the `mods` folder. You can also run its `install.bat` (or `sh install.sh` on Linux), which finds the mods folder itself and asks which menu you want: choose none if you only want this mod.
    - **Kerosene:** download it from [kerosene.gg/download](https://kerosene.gg/download) or its [GitHub releases](https://github.com/ACDevkit/Kerosene/releases). It comes with `ViceHook.dll`.
-2. Download `grand-theft-drone-vi-vodka.zip` from the **Releases** page and put `GrandTheftDroneVI.asi` in the same `mods` folder, beside `ViceHook.dll`. That is all: no other files or settings are needed, on Linux or Windows.
+2. Download `grand-theft-drone-vi-vodka.zip` from the **Releases** page and put `GrandTheftDroneVI.asi` in the same `mods` folder, beside `ViceHook.dll`. On Linux, also turn on one ViceHook setting (below).
    To update, replace the `.asi`; your `.ini` is kept.
 3. The first start makes `GrandTheftDroneVI.ini` beside it. It holds the keys and all your settings: rates, display layout and controls. The menu writes it too, so edit it while the game is closed.
 
@@ -58,10 +58,15 @@ Vodka uses F10 itself, so the keys are different here. Change them on the menu's
 
 Put the throttle down to arm, then up to fly.
 
-### How it draws
-The menu, display and messages are drawn into the game's own picture by the mod itself: it hooks the Direct3D 12 swap chain's Present, as overlays such as ReShade do. Under Proton the same calls go through vkd3d-proton, so one way works on Linux and Windows. ViceHook's own overlay window is not used, so the game stays in full screen and the menu looks the same as on PengVIn. It works alongside other Direct3D 12 overlays such as Menyoo DX12.
+### On Linux: make ViceHook draw into the game's picture
+The menu and display are drawn by ViceHook. Under Proton it draws in a window of its own over the game, in software, which looks blurry and doubled. Make a file `ViceHook.ini` beside `ViceHook.dll` (or add to it) with:
 
-If you see no menu, look in `ViceHook.log` in the `mods` folder: it says whether the hooks went in, and why not if they did not.
+```ini
+[overlay]
+in_frame=1
+```
+
+ViceHook then draws into the game's own picture: sharp, no window, and Kerosene's menu too. On Windows it should not be needed, but it does no harm. Use a recent ViceHook (0.29 or newer): older ones draw lines and text less well. If something is wrong, `ViceHook.log` in the `mods` folder says what.
 
 ## If your controller is not found
 F11, then Controls, says what is wrong. On PengVIn, if Linux does not let you read it, your user needs access to `/dev/input`: most systems give that by themselves, some want you in the `input` group.
@@ -82,11 +87,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 cp target/x86_64-pc-windows-gnu/release/fpv_drone.dll /path/to/vodka/mods/GrandTheftDroneVI.asi
 ```
 
-Everything but `src/pengvin.rs` and `src/pads.rs` (PengVIn, Linux) and `src/vicehook.rs`, `src/pads_win.rs` and `src/dx12.rs` (ViceHook, Windows) is shared, so another loader needs only those files of its own.
-
-`examples/dx12_demo.rs` tries the Direct3D 12 drawing without the game: build it with `cargo build --release --target x86_64-pc-windows-gnu --example dx12_demo` and run the `.exe` on Windows or under Proton. It opens a window drawn like a game, with a sample menu drawn into it.
+Everything but `src/pengvin.rs` and `src/pads.rs` (PengVIn, Linux) and `src/vicehook.rs` and `src/pads_win.rs` (ViceHook, Windows) is shared, so another loader needs only those files of its own.
 
 ## License
 GPL-3.0-or-later. Not affiliated with Rockstar Games or Take-Two. Contains no game files.
-
-The Vodka / LARP version draws its text in Inter SemiBold (`fonts/`), by the Inter Project Authors (https://github.com/rsms/inter), under the SIL Open Font License 1.1 (`fonts/OFL.txt`).

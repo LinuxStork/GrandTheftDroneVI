@@ -14,14 +14,7 @@ mod sim;
 mod sound;
 #[cfg(any(windows, test))]
 mod settings;
-#[cfg(any(windows, test))]
-#[doc(hidden)]
-pub mod draw;
-#[cfg(any(windows, test))]
-mod render;
-#[cfg(windows)]
-#[doc(hidden)]
-pub mod dx12;
+
 #[cfg(target_os = "linux")]
 mod pads;
 #[cfg(target_os = "linux")]

@@ -1,5 +1,5 @@
 # Tests and builds the mod for PengVIn (Linux) and as a ViceHook plugin (Vodka, LARP, Windows).
-# Pushing a tag like v0.10.0 also makes a release with both zips.
+# Pushing a tag like v0.11.0 also makes a release with both zips.
 name: build
 on:
   push:
@@ -29,7 +29,6 @@ jobs:
           cp target/release/libfpv_drone.so mod.toml LICENSE out/fpv-drone/
           cp target/x86_64-pc-windows-gnu/release/fpv_drone.dll out/vicehook/GrandTheftDroneVI.asi
           cp LICENSE out/vicehook/
-          cp fonts/OFL.txt out/vicehook/Inter-OFL.txt
           (cd out && zip -r ../grand-theft-drone-vi.zip fpv-drone)
           (cd out/vicehook && zip -r ../../grand-theft-drone-vi-vodka.zip .)
       - uses: actions/upload-artifact@v4
