@@ -41,7 +41,7 @@ Your settings are kept by PengVIn, and the keys can be changed in PengVIn's own 
 | F11 | Menu. Tab switches between Rates, OSD and Controls |
 
 ## Install on Vodka or LARP
-1. You need `ViceHook.dll` in the `mods` folder beside `vodka.exe` (or LARP's). It comes with the Kerosene mod menu download.
+1. You need `ViceHook.dll` in the `mods` folder beside `vodka.exe` (or LARP's). It comes with the Kerosene mod menu: download Kerosene from [kerosene.gg/download](https://kerosene.gg/download) or its [GitHub releases](https://github.com/ACDevkit/Kerosene/releases) and copy `ViceHook.dll` from it into the `mods` folder.
 2. Download `grand-theft-drone-vi-vodka.zip` from the **Releases** page and put `GrandTheftDroneVI.asi` in the same `mods` folder, beside `ViceHook.dll`. That is all: no other files or settings are needed, on Linux or Windows.
    To update, replace the `.asi`; your `.ini` is kept.
 3. The first start makes `GrandTheftDroneVI.ini` beside it. It holds the keys and all your settings: rates, display layout and controls. The menu writes it too, so edit it while the game is closed.
