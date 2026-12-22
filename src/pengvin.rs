@@ -37,6 +37,7 @@ impl Game for PengVIn {
         self.host.input().block_title(if all { BLOCK_KEYBOARD | BLOCK_MOUSE | BLOCK_ALL_PAD } else { BLOCK_MOUSE | BLOCK_ALL_PAD });
     }
     fn read(&self, at: usize, to: &mut [u8]) -> bool { self.host.memory().read(self.host.title_base() + at, to) }
+    fn peek(&self, at: usize, to: &mut [u8]) -> bool { self.host.memory().read(at, to) }
     fn write(&self, at: usize, bytes: &[u8]) -> bool {
         // SAFETY: only the colour slot `look` names, with a value the game had there.
         unsafe { self.host.memory().write(self.host.title_base() + at, bytes) }

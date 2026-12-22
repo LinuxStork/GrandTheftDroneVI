@@ -77,7 +77,10 @@ impl Settings {
         out += if self.keys.is_empty() { keys } else { &self.keys };
         out += "\n[settings]\n";
         for ((key, name, about, _, lo, hi, _), v) in NUMBERS.iter().zip(self.numbers) {
-            let range = if *lo == 0.0 && *hi == 1.0 && [crate::LOOK, crate::AIR_SOUND].iter().any(|i| NUMBERS[*i].0 == *key) { "1 on, 0 off".to_owned() }
+            let range = if crate::SWITCHES.iter().any(|i| NUMBERS[*i].0 == *key) { "1 on, 0 off".to_owned() }
+                else if NUMBERS[crate::DRONE].0 == *key {
+                    crate::sim::FRAMES.iter().enumerate().map(|(i, f)| format!("{i} {}", f.name)).collect::<Vec<_>>().join(", ")
+                }
                 else { format!("{} to {}", number(*lo), number(*hi)) };
             out += &format!("; {name}: {about} ({range})\n{key} = {}\n", number(v));
         }
@@ -119,10 +122,10 @@ mod tests {
         let back = Settings::parse(&text);
         assert_eq!(Keys::load(&back.keys).chords, Keys::load("").chords);
         assert_eq!((back.numbers, back.mute), (fresh.numbers, fresh.mute));
-        assert!(text.contains("fly = F2\nreset = Shift+F2\nmenu = F11\n") && text.contains("roll_max = 670\n") && text.contains("drag = 1\n"));
+        assert!(text.contains("fly = F2\nreset = Shift+F2\nmenu = F11\n") && text.contains("roll_max = 670\n") && text.contains("drag_x = 1\n"));
 
-        let mut s = Settings::parse("[settings]\nroll_max = 900\npower = 99\nmute_gta = 0\ngravity = banana\n[keys]\nfly = Ctrl+J\n");
-        assert_eq!((s.numbers[1], s.numbers[crate::POWER], s.mute, s.numbers[crate::GRAVITY]), (900.0, 15.0, false, 1.0));
+        let mut s = Settings::parse("[settings]\nroll_max = 900\npower_x = 99\nmute_gta = 0\ngravity = banana\n[keys]\nfly = Ctrl+J\n");
+        assert_eq!((s.numbers[1], s.numbers[crate::POWER], s.mute, s.numbers[crate::GRAVITY]), (900.0, 2.0, false, 1.0));
         let osd = Osd::load("");
         s.set_text("osd", &osd.save());
         let controls = "use\tEdgeTX Radiomaster Pocket Joystick 1209:4f54\nEdgeTX Radiomaster Pocket Joystick 1209:4f54\tsticks 0+ 1+ 2+ 3+ 0 1 a4:1.00 none none\n";

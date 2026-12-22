@@ -5,6 +5,7 @@
 //! This file and the ones it names are the same for every program that runs the game; `pengvin.rs`
 //! (Linux) and `vicehook.rs` (Windows, and Proton: Vodka, LARP) connect them to one.
 mod controls;
+mod crowd;
 mod device;
 mod game;
 mod keys;
@@ -29,7 +30,7 @@ use std::time::Instant;
 
 use game::{Game, MOD_SHIFT, VK_A, VK_BACK, VK_D, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_S, VK_SPACE, VK_TAB, VK_UP, VK_W};
 use keys::Keys;
-use sim::{Drone, Input, Tune, V, add, axes, angles, dot, len, mul, qmul, rate, turn, wind};
+use sim::{Drone, FRAMES, Frame, Input, Tune, V, add, axes, angles, dot, len, mul, qmul, rate, turn, wind};
 use controls::{Controls, Reading};
 use look::Look;
 use osd::{Canvas, Key, Osd, Show, Status};
@@ -74,6 +75,29 @@ const SET_COORDS: u64 = 0x53E25C7ADC65CCAE;
 const ENGINE_ON: u64 = 0x3465D18749B305EB;
 const WIND_SPEED: u64 = 0xFBEEAF5B004818B1;
 const RAIN_LEVEL: u64 = 0x3ECFDDB46CE4A0B3;
+// people (crowd.rs): GET_PED_NEARBY_PEDS read as Kerosene does, and what they are told to do
+const NEARBY_PEDS: u64 = 0x8173B594DC070A03;
+const CLOSEST_PED: u64 = 0x58807E9B3CC54789;
+const IS_A_PED: u64 = 0xD225B15A307E896E;
+const IS_PLAYER: u64 = 0x73934974EDACB3CB;
+const HUMAN: u64 = 0x566D8862467FF9E2;
+const MALE: u64 = 0x8B7745B99260A055;
+const ON_FOOT: u64 = 0x4C80A64DFE011982;
+const MISSION: u64 = 0xB24B442EEC7E6F09;
+const FLEEING: u64 = 0xC7E07B7D44331FF4;
+const FACE_COORD: u64 = 0xF53C7A8EE2256CF5;
+const SCENARIO: u64 = 0xEDD6EAB0ADB4ABC9;
+const COWER: u64 = 0x716F71EAC14E0161;
+const FLEE_COORD: u64 = 0x40B49B1BA7BD7DB7;
+const FLEE_PED: u64 = 0x9202831602BAE8A5;
+/// ADD_EXPLOSION: where, type, size, audible, invisible, camera shake. Type 2 and its sizes as Kerosene uses them.
+const EXPLOSION: u64 = 0x6256DACF8290A709;
+const IN_SCENARIO: u64 = 0x7F07AEBCA854B5CF;
+const SPRINTING: u64 = 0xD3F03E97A81BA832;
+const DESIRED_MOVE: u64 = 0x8E96ED3AE167D537;
+const MOVE_RATE: u64 = 0x5AF5C62EF7A407F0;
+const FORCE_MOTION: u64 = 0xB0A8F2350D769A2F;
+const GET_DESIRED_MOVE: u64 = 0x357AEC127AE82B59;
 
 /// The settings that are numbers: key, name, about, default, lowest, highest, step.
 /// The first nine are the rates: roll, pitch, yaw, each centre, max, expo.
@@ -81,7 +105,7 @@ type Number = (&'static str, &'static str, &'static str, f64, f64, f64, f64);
 const CENTRE: &str = "Degrees per second around the stick's centre: how direct it feels.";
 const MAX: &str = "Degrees per second at full stick.";
 const EXPO: &str = "Higher is softer in the middle of the stick.";
-pub(crate) const NUMBERS: [Number; 20] = [
+pub(crate) const NUMBERS: [Number; 22] = [
     ("roll_centre", "Roll centre", CENTRE, 70.0, 10.0, 500.0, 5.0),
     ("roll_max", "Roll max", MAX, 670.0, 100.0, 1500.0, 10.0),
     ("roll_expo", "Roll expo", EXPO, 0.0, 0.0, 1.0, 0.05),
@@ -92,16 +116,18 @@ pub(crate) const NUMBERS: [Number; 20] = [
     ("yaw_max", "Yaw max", MAX, 670.0, 100.0, 1500.0, 10.0),
     ("yaw_expo", "Yaw expo", EXPO, 0.0, 0.0, 1.0, 0.05),
     ("gravity", "Gravity", "1 is real. Higher falls faster.", 1.0, 0.5, 2.5, 0.05),
-    ("power", "Power", "Thrust compared with weight.", 7.0, 2.0, 15.0, 0.5),
-    ("drag", "Air drag", "Higher slows it down sooner, and wind pushes it more.", 1.0, 0.2, 3.0, 0.1),
+    ("power_x", "Power", "Thrust, times the drone's own. 1 is as built.", 1.0, 0.5, 2.0, 0.05),
+    ("drag_x", "Air drag", "Times the drone's own. Higher slows it sooner, and wind pushes it more.", 1.0, 0.5, 2.0, 0.05),
     ("wind", "Weather wind", "How much of the game's wind reaches the drone. 0 is off.", 1.0, 0.0, 3.0, 0.1),
     ("extra_wind", "Extra wind", "Metres per second on top, whatever the weather.", 0.0, 0.0, 20.0, 1.0),
     ("tilt", "Camera tilt", "Degrees up.", 25.0, 0.0, 60.0, 1.0),
     ("fov", "Field of view", "Degrees.", 85.0, 50.0, 120.0, 1.0),
-    ("crash", "Crash speed", "Hitting something faster than this (m/s) is a crash. Not for the game's drone.", 7.0, 2.0, 100.0, 1.0),
     ("volume", "Sound volume", "Of everything the drone does. 0 is off.", 0.5, 0.0, 1.0, 0.05),
     ("air_sound", "Wind sound", "The air rushing past, from speed and wind. 1 is on, 0 is off.", 0.0, 0.0, 1.0, 1.0),
     ("look", "Drone camera look", "The grainy picture of GTA's own drones. 1 is on, 0 is off.", 0.0, 0.0, 1.0, 1.0),
+    ("people", "People react", "How much people notice the drone: look, film, cheer, cower, run. 0 is off, 2 is a lot.", 1.0, 0.0, 2.0, 0.25),
+    ("people_labels", "People labels", "Over people: temper, noticed %, fear %. 1 is on, 0 is off.", 0.0, 0.0, 1.0, 1.0),
+    ("drone", "Drone", "Which drone you fly.", 1.0, 0.0, 2.0, 1.0),
 ];
 const GRAVITY: usize = 9;
 const POWER: usize = 10;
@@ -110,10 +136,19 @@ const WIND: usize = 12;
 const EXTRA_WIND: usize = 13;
 const TILT: usize = 14;
 const FOV: usize = 15;
-const CRASH: usize = 16;
-const VOLUME: usize = 17;
-const AIR_SOUND: usize = 18;
-const LOOK: usize = 19;
+const VOLUME: usize = 16;
+const AIR_SOUND: usize = 17;
+const LOOK: usize = 18;
+const PEOPLE: usize = 19;
+const PEOPLE_LABELS: usize = 20;
+const DRONE: usize = 21;
+/// The settings that are on or off.
+const SWITCHES: [usize; 3] = [AIR_SOUND, LOOK, PEOPLE_LABELS];
+/// What each page of the menu holds, from the top; `None` is the rates preset.
+const DRONE_ROWS: [Option<usize>; 4] = [Some(DRONE), Some(POWER), Some(DRAG), Some(GRAVITY)];
+const RATE_ROWS: [Option<usize>; 10] = [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6), Some(7), Some(8)];
+const SETTING_ROWS: [Option<usize>; 9] =
+    [Some(TILT), Some(FOV), Some(LOOK), Some(VOLUME), Some(AIR_SOUND), Some(WIND), Some(EXTRA_WIND), Some(PEOPLE), Some(PEOPLE_LABELS)];
 /// Rates for all three: centre, max, expo.
 const PRESETS: [(&str, [[f64; 3]; 3]); 4] = [
     ("Smooth", [[50.0, 400.0, 0.2], [50.0, 400.0, 0.2], [50.0, 300.0, 0.2]]),
@@ -122,7 +157,6 @@ const PRESETS: [(&str, [[f64; 3]; 3]); 4] = [
     ("Freestyle", [[120.0, 850.0, 0.4], [120.0, 850.0, 0.4], [100.0, 650.0, 0.3]]),
 ];
 
-const RADIUS: f64 = 0.12;
 const CAMERAS: [&str; 2] = ["DEFAULT_SCRIPTED_CAMERA", "DEFAULT_SCRIPTED_FLY_CAMERA"];
 type Ent = [u64; 2];
 
@@ -140,6 +174,27 @@ fn fbits(v: f64) -> u64 { u64::from((v as f32).to_bits()) }
 fn cells(v: V) -> [u64; 2] { [fbits(v[0]) | fbits(v[1]) << 32, fbits(v[2])] }
 fn vec3(r: [u64; 2]) -> V {
     [r[0] as u32, (r[0] >> 32) as u32, r[1] as u32].map(|b| f64::from(f32::from_bits(b)))
+}
+
+/// The labels over people, placed through the drone's camera.
+fn tags(c: &dyn Canvas, tags: &[(V, String, osd::Colour)], (eye, q, fov): (V, sim::Q, f64), wide: f32) {
+    let (w, h) = c.size();
+    let [right, front, up] = axes(q);
+    let tan = (fov.to_radians() / 2.0).tan();
+    let k = osd::scale(c);
+    for (at, text, colour) in tags {
+        let d = add(*at, mul(eye, -1.0));
+        let ahead = dot(d, front);
+        if !(0.5..35.0).contains(&ahead) { continue; }
+        let x = 0.5 + dot(d, right) / (ahead * tan * f64::from(wide.max(0.1))) * 0.5;
+        let y = 0.5 - dot(d, up) / (ahead * tan) * 0.5;
+        if !(-0.1..1.1).contains(&x) || !(-0.1..1.1).contains(&y) { continue; }
+        let size = (0.75 * k * (12.0 / ahead.max(4.0)).sqrt() as f32).max(0.5 * k);
+        let (tw, th) = c.measure(text, size);
+        let (x, y) = (x as f32 * w - tw / 2.0, y as f32 * h - th);
+        c.rect(x - 5.0 * k, y - 2.0 * k, tw + 10.0 * k, th + 4.0 * k, [0.0, 0.0, 0.0, 0.55], 4.0 * k);
+        c.text(x, y, text, size, *colour);
+    }
 }
 
 struct Flight {
@@ -192,7 +247,18 @@ struct Taken {
 struct Landing { player: Ent, since: Instant }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Page { #[default] Rates, Osd, Controls, Keys }
+enum Page { #[default] Drones, Rates, Osd, Settings, Controls, Keys }
+impl Page {
+    /// The rows of a page that is a list of settings.
+    fn rows(self) -> Option<&'static [Option<usize>]> {
+        match self {
+            Page::Drones => Some(&DRONE_ROWS),
+            Page::Rates => Some(&RATE_ROWS),
+            Page::Settings => Some(&SETTING_ROWS),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -214,6 +280,12 @@ struct State {
     wide: f32,
     /// The mod's own keys, where the program does not keep them.
     keys: Option<Keys>,
+    /// People near the drone and what they think of it.
+    crowd: crowd::Crowd,
+    /// Labels over people: where (a little over their head), text, colour; and the camera they are
+    /// seen through: where, which way, field of view in degrees.
+    tags: Vec<(V, String, osd::Colour)>,
+    cam: Option<(V, sim::Q, f64)>,
 }
 
 pub(crate) struct Fpv<G: Game> {
@@ -266,6 +338,27 @@ impl<G: Game> Fpv<G> {
     }
 
     fn log(&self, text: &str) { self.game.log(text); }
+    /// The drone flown now.
+    fn frame(&self) -> &'static Frame { &FRAMES[(self.game.number(DRONE).round() as usize).min(FRAMES.len() - 1)] }
+    /// The bomber's crash: one blast of the game's type 7 at its biggest where it hit, and three rings of
+    /// more around it (each wider), so it is bigger than any one the game makes.
+    fn bomb(&self, at: V) {
+        let (kind, size): (u64, f64) = (7, 4.0);
+        let blast = |p: V, shake: f64| {
+            let c = cells(p);
+            self.run(EXPLOSION, &[c[0], c[1], kind, fbits(10.0), 1, 0, fbits(shake)]);
+        };
+        blast(at, 3.0);
+        let rings = (size.round() as usize).saturating_sub(1);
+        for r in 1..=rings {
+            let (count, wide) = (4 + r * 2, 2.5 * r as f64);
+            for k in 0..count {
+                let a = std::f64::consts::TAU * (k as f64 + 0.5 * r as f64) / count as f64;
+                blast(add(at, [a.cos() * wide, a.sin() * wide, 0.6 * r as f64]), 0.0);
+            }
+        }
+        self.log(&format!("bomber: exploded at {at:.1?}"));
+    }
     fn get(&self, hash: u64, e: Ent) -> Option<V> {
         match hash {
             ROTATION => self.call::<2>(hash, &[e[0], e[1], 2]),
@@ -576,8 +669,13 @@ impl<G: Game> Fpv<G> {
             (f.time, f.trip, f.top_speed) = (0.0, 0.0, 0.0);
         }
         if f.crashed.is_some_and(|t| t.elapsed().as_secs_f32() > 1.5) && i.throttle < 0.05 {
-            let up = self.ray(f.drone.pos, add(f.drone.pos, [0.0, 0.0, 0.8]), f.player).is_none();
-            f.drone = Drone::at(add(f.drone.pos, [0.0, 0.0, if up { 0.5 } else { 0.0 }]), f.drone.yaw());
+            // a bomber is gone: a new one where it took off
+            if self.frame().bomb {
+                f.drone = Drone::at(f.launch.0, f.launch.1);
+            } else {
+                let up = self.ray(f.drone.pos, add(f.drone.pos, [0.0, 0.0, 0.8]), f.player).is_none();
+                f.drone = Drone::at(add(f.drone.pos, [0.0, 0.0, if up { 0.5 } else { 0.0 }]), f.drone.yaw());
+            }
             f.crashed = None;
         }
         if !alive || !wanted || f.crashed.is_some() {
@@ -587,10 +685,12 @@ impl<G: Game> Fpv<G> {
         }
 
         let n = |i: usize| self.game.number(i);
+        let frame = self.frame();
         let shake = self.blow(f, n(WIND), n(EXTRA_WIND), dt);
         let tune = Tune {
             rates: std::array::from_fn(|a| std::array::from_fn(|k| n(a * 3 + k))),
-            power: n(POWER), drag: n(DRAG), gravity: n(GRAVITY), wind: f.wind, shake,
+            power: frame.power * n(POWER), drag: frame.drag * n(DRAG), gravity: n(GRAVITY), wind: f.wind, shake,
+            spin_lag: frame.spin_lag, motor_lag: frame.motor_lag, rate_scale: frame.rate_scale,
         };
         if !own && !self.fly_taken(f, i, tune, dt, self.game.mute()) { return self.stop(s, "FPV: the game took its drone away."); }
         let before = f.drone.pos;
@@ -598,14 +698,15 @@ impl<G: Game> Fpv<G> {
         let moved = add(f.drone.pos, mul(before, -1.0));
         let far = len(moved);
         if far > 1e-6 {
-            let end = add(before, mul(moved, (far + RADIUS) / far));
+            let end = add(before, mul(moved, (far + frame.radius) / far));
             if let Some((at, normal)) = self.ray(before, end, f.player) {
                 let normal = if dot(normal, moved) > 0.0 { mul(normal, -1.0) } else { normal };
-                let speed = f.drone.hit(at, normal, RADIUS);
+                let speed = f.drone.hit(at, normal, frame.radius);
                 if speed > 1.5 { f.knocks = (f.knocks.0 + 1, speed); }
-                if speed > n(CRASH) && f.crashed.is_none() {
+                if speed > frame.crash && f.crashed.is_none() {
                     f.crashed = Some(Instant::now());
                     f.armed = false;
+                    if frame.bomb { self.bomb(at); }
                     // a crash tumbles it
                     f.drone.spin = [speed * 0.4, -speed * 0.3, speed * 0.2];
                 }
@@ -635,12 +736,14 @@ impl<G: Game> Fpv<G> {
             volume: n(VOLUME) as f32,
             knocks: f.knocks.0,
             knock: f.knocks.1 as f32,
+            pitch: frame.pitch as f32,
         }, Some(Instant::now()));
 
         let view = qmul(f.drone.q, turn([n(TILT).to_radians(), 0.0, 0.0]));
         // in front of the game's drone, so its own body is not in the way
         let [_, front, top] = axes(f.drone.q);
         let eye = if own { f.drone.pos } else { add(f.drone.pos, add(mul(front, 0.2), mul(top, 0.05))) };
+        s.cam = Some((eye, view, n(FOV)));
         let (at, rot, cam) = (cells(eye), cells(angles(axes(view))), u64::from(f.cam as u32));
         self.run(CAM_SET_COORD, &[cam, at[0], at[1], 0]);
         self.run(CAM_SET_ROT, &[cam, rot[0], rot[1], 2, 0]);
@@ -675,7 +778,227 @@ impl<G: Game> Fpv<G> {
         if let Some(f) = &s.flight {
             if !ready || self.yes(DEAD, &f.player) || self.yes(FADED_OUT, &[]) { self.stop(s, "FPV: stopped by the game."); }
         }
-        if s.flight.is_some() { self.fly(s, alive); } else { s.reset = false; self.land(s); }
+        if s.flight.is_some() {
+            self.fly(s, alive);
+            self.people(s);
+        } else {
+            s.reset = false;
+            self.land(s);
+            if !s.crowd.people.is_empty() { s.crowd = crowd::Crowd::default(); }
+            s.tags.clear();
+            s.cam = None;
+        }
+    }
+
+    /// The people the game keeps near `of` (its AI's own list): the managed array GET_PED_NEARBY_PEDS
+    /// points its first cell at, {type, ?, count, ?, element type, then 16-byte handles} (Kerosene,
+    /// seen in game 2026-12-02). Every handle is checked again before use.
+    fn nearby(&self, of: Ent, out: &mut Vec<Ent>) {
+        #[repr(C, align(16))]
+        struct Buf([u64; 8]);
+        let mut b = Buf([0; 8]);
+        if !self.game.native(NEARBY_PEDS, &[of[0], of[1], b.0.as_mut_ptr() as u64, 0xFFFF_FFFF], &mut []) { return; }
+        // SAFETY: a plain read of our own buffer, which the native wrote through the pointer above.
+        let list = unsafe { std::ptr::read_volatile(&b.0[0]) } as usize;
+        if list < 0x10000 { return; }
+        let mut head = [0u8; 0x28];
+        if !self.game.peek(list, &mut head) { return; }
+        let count = u64::from_le_bytes(head[16..24].try_into().unwrap_or_default()) as usize;
+        if count == 0 || count > 512 { return; }
+        let mut cells = vec![0u8; count * 16];
+        if !self.game.peek(list + 0x28, &mut cells) { return; }
+        for c in cells.chunks_exact(16) {
+            let e = [u64::from_le_bytes(c[..8].try_into().unwrap_or_default()), u64::from_le_bytes(c[8..].try_into().unwrap_or_default())];
+            if e != [0; 2] && !out.contains(&e) { out.push(e); }
+        }
+    }
+    /// The person nearest `at`, for a drone far from the player's own surroundings.
+    fn closest(&self, at: V, radius: f64) -> Option<Ent> {
+        #[repr(C, align(16))]
+        struct Out([u64; 2]);
+        let mut o = Out([0; 2]);
+        let c = cells(at);
+        let found = self.call::<1>(CLOSEST_PED, &[c[0], c[1], fbits(radius), 1, 1, &mut o as *mut Out as u64, 0, 0, 0, 0])?[0] & 0xFF != 0;
+        // SAFETY: as in `nearby`.
+        let e = unsafe { std::ptr::read_volatile(&o.0) };
+        (found && e != [0; 2]).then_some(e)
+    }
+
+    /// The ones told to sprint: the game's flee is a brisk walk for most, so for a while they are told,
+    /// every tick, to go at sprint speed (move blend 3) and a little faster than that. If after a
+    /// second the game still does not have them sprinting, their sprint is forced as well (stage 1).
+    fn sprint(&self, c: &mut crowd::Crowd, now: f64) {
+        const SPRINT: f64 = 3.0;
+        let motion = u64::from(joaat("MotionState_Sprint"));
+        let mut done = Vec::new();
+        for (e, since, stage) in &mut c.sprint {
+            let t = now - *since;
+            if t > 9.0 || !self.yes(EXISTS, e) || self.yes(DEAD, e) {
+                if self.yes(EXISTS, e) { self.run(MOVE_RATE, &[e[0], e[1], fbits(1.0)]); }
+                done.push(*e);
+                continue;
+            }
+            if t < 0.2 { continue; } // let the flee task start first
+            self.run(DESIRED_MOVE, &[e[0], e[1], fbits(SPRINT)]);
+            self.run(MOVE_RATE, &[e[0], e[1], fbits(1.15)]);
+            let fast = self.yes(SPRINTING, e);
+            match *stage {
+                0 if t > 1.2 => {
+                    if fast {
+                        c.obeyed[3].0 += 1;
+                        self.log(&format!("people: {e:x?} sprinting (move blend is enough)"));
+                        *stage = 3;
+                    } else {
+                        self.log(&format!("people: {e:x?} not sprinting with move blend {:.2}, forcing the sprint",
+                            self.call::<1>(GET_DESIRED_MOVE, e).map_or(f64::NAN, |r| f64::from(f32::from_bits(r[0] as u32)))));
+                        self.run(FORCE_MOTION, &[e[0], e[1], motion, 0, 0, 0]);
+                        *stage = 1;
+                    }
+                }
+                1 if t > 2.5 => {
+                    if fast { c.obeyed[3].0 += 1 } else { c.obeyed[3].1 += 1 }
+                    self.log(&format!("people: {e:x?} {}", if fast { "sprinting after forcing it" } else { "still NOT sprinting after forcing it" }));
+                    *stage = 2;
+                }
+                1 | 2 if !fast && t < 6.0 => { self.run(FORCE_MOTION, &[e[0], e[1], motion, 0, 0, 0]); }
+                _ => {}
+            }
+        }
+        c.sprint.retain(|r| !done.contains(&r.0));
+    }
+
+    /// People notice the drone, and do something about it (`crowd.rs` decides what).
+    fn people(&self, s: &mut State) {
+        let keen = self.game.number(PEOPLE);
+        let labels = self.game.number(PEOPLE_LABELS) > 0.5;
+        let Some(f) = &s.flight else { return };
+        let c = &mut s.crowd;
+        if keen <= 0.0 {
+            if !c.people.is_empty() { *c = crowd::Crowd::default(); }
+            s.tags.clear();
+            return;
+        }
+        // the labels follow people every tick; the rest is every 0.4 s
+        s.tags.clear();
+        if labels {
+            for (e, p) in &c.people {
+                if let Some(pos) = self.get(COORDS, *e) { s.tags.push((add(pos, [0.0, 0.0, 1.15]), p.label(), p.colour())); }
+            }
+        }
+        let now = self.born.elapsed().as_secs_f64();
+        self.sprint(c, now);
+        if now - c.scanned < 0.4 { return; }
+        let dt = (now - c.scanned).min(1.0);
+        c.scanned = now;
+        let (drone, speed, player) = (f.drone.pos, len(f.drone.vel), f.player);
+        let ours = f.taken.as_ref().map(|t| t.e);
+        let dist = |a: V, b: V| len(add(a, mul(b, -1.0)));
+
+        // who is around: the player's list, the lists of those nearest the drone, and the one nearest it
+        let mut found = Vec::new();
+        self.nearby(player, &mut found);
+        let mut known: Vec<(f64, Ent)> = c.people.keys().filter_map(|e| self.get(COORDS, *e).map(|p| (dist(p, drone), *e))).collect();
+        known.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, e) in known.iter().take(3) { self.nearby(*e, &mut found); }
+        if self.get(COORDS, player).is_some_and(|p| dist(p, drone) > 30.0) && let Some(e) = self.closest(drone, crowd::RANGE) {
+            found.push(e);
+            self.nearby(e, &mut found);
+        }
+        for e in found {
+            if e == player || Some(e) == ours || c.people.contains_key(&e) || c.not.contains_key(&e) { continue; }
+            let ours_to_use = self.yes(EXISTS, &e) && self.yes(IS_A_PED, &e) && !self.yes(IS_PLAYER, &e) && self.yes(HUMAN, &e)
+                && !self.yes(MISSION, &e);
+            if !ours_to_use { c.not.insert(e, now); continue; }
+            if self.get(COORDS, e).is_some_and(|p| dist(p, drone) < crowd::RANGE + 5.0) {
+                c.people.insert(e, crowd::Person::new(e, self.yes(MALE, &e)));
+            }
+        }
+        c.not.retain(|_, t| now - *t < 60.0);
+
+        // whether telling them to flee from a place works here; if not, they flee from the player
+        let due: Vec<Ent> = c.check_flee.iter().filter(|(_, t)| now - t > 1.5).map(|(e, _)| *e).collect();
+        c.check_flee.retain(|(_, t)| now - t <= 1.5);
+        for e in due {
+            if !self.yes(EXISTS, &e) || c.flee_from_place.is_some() { continue; }
+            let works = self.yes(FLEEING, &e);
+            c.flee_from_place = Some(works);
+            self.log(&format!("people: fleeing from a place {}", if works { "works" } else { "does not work here, they flee from the player instead" }));
+            if !works { self.run(FLEE_PED, &[e[0], e[1], player[0], player[1], 0, 0]); }
+        }
+
+        // did the game go along with what they were told?
+        let due: Vec<(Ent, crowd::Act)> = c.check.iter().filter(|(_, _, t)| now - t > 1.5).map(|(e, a, _)| (*e, *a)).collect();
+        c.check.retain(|(_, _, t)| now - t <= 1.5);
+        for (e, a) in due {
+            if !self.yes(EXISTS, &e) { continue; }
+            let (kind, did) = match a {
+                crowd::Act::Flee(_) => (0, self.yes(FLEEING, &e)),
+                crowd::Act::Scenario(..) => (1, self.yes(IN_SCENARIO, &[e[0], e[1], 0])),
+                crowd::Act::Cower(_) => (2, !self.yes(ON_FOOT, &e) || self.yes(FLEEING, &e) || self.yes(IN_SCENARIO, &[e[0], e[1], 0])),
+                crowd::Act::Face => continue,
+            };
+            let o = &mut c.obeyed[kind];
+            if did { o.0 += 1 } else { o.1 += 1 }
+            self.log(&format!("people: {e:x?} {a:?} -> game says {}", if did { "doing it" } else { "NOT doing it" }));
+        }
+
+        let mut busy = c.busy();
+        let mut acts = Vec::new();
+        let ids: Vec<Ent> = c.people.keys().copied().collect();
+        for e in ids {
+            let pos = if self.yes(EXISTS, &e) && !self.yes(DEAD, &e) { self.get(COORDS, e) } else { None };
+            let Some(pos) = pos else { c.people.remove(&e); continue };
+            let head = add(pos, [0.0, 0.0, 0.6]);
+            let away = dist(head, drone);
+            if away > crowd::RANGE + 15.0 { c.people.remove(&e); continue; }
+            let on_foot = self.yes(ON_FOOT, &e);
+            // seen: nothing between their eyes and the drone (the game's drone itself does not count)
+            let seen = on_foot && away < crowd::RANGE
+                && self.ray_to(head, drone, e).is_none_or(|(at, _, _)| dist(at, drone) < 1.0 || dist(head, at) >= away - 0.5);
+            let doing = if !labels { "" } else if self.yes(SPRINTING, &e) { "game: sprinting" } else if self.yes(FLEEING, &e) { "game: fleeing" }
+                else if self.yes(IN_SCENARIO, &[e[0], e[1], 0]) { "game: scenario" } else if !on_foot { "game: not on foot" } else { "" };
+            let Some(p) = c.people.get_mut(&e) else { continue };
+            p.doing = doing;
+            let was = p.busy();
+            let act = if on_foot { p.update(now, dt, away, seen, speed, keen, busy < crowd::MOST_BUSY) } else { None };
+            match (was, p.busy()) { (false, true) => busy += 1, (true, false) => busy = busy.saturating_sub(1), _ => {} }
+            if let Some(a) = act {
+                if a != crowd::Act::Face { p.told = Some(a); }
+                acts.push((e, a, p.temper, away));
+            }
+        }
+        for (e, a, temper, away) in acts {
+            let d = cells(drone);
+            match a {
+                crowd::Act::Face => self.run(FACE_COORD, &[e[0], e[1], d[0], d[1], 2000]),
+                crowd::Act::Scenario(h, secs) => self.run(SCENARIO, &[e[0], e[1], u64::from(h), u64::from(secs * 1000), 1, 0, fbits(-1.0), 0]),
+                crowd::Act::Cower(secs) => self.run(COWER, &[e[0], e[1], u64::from(secs * 1000), player[0], player[1], 0]),
+                crowd::Act::Flee(sprint) if c.flee_from_place == Some(false) => {
+                    if sprint { c.sprint.retain(|r| r.0 != e); c.sprint.push((e, now, 0)); }
+                    self.run(FLEE_PED, &[e[0], e[1], player[0], player[1], 0, 0])
+                }
+                crowd::Act::Flee(sprint) => {
+                    if sprint { c.sprint.retain(|r| r.0 != e); c.sprint.push((e, now, 0)); }
+                    let sent = self.run(FLEE_COORD, &[e[0], e[1], d[0], d[1], 0, 0]);
+                    if c.flee_from_place.is_none() { c.check_flee.push((e, now)); }
+                    sent
+                }
+            };
+            if a != crowd::Act::Face { c.check.push((e, a, now)); }
+            let what = match a {
+                crowd::Act::Scenario(h, _) => crowd::scenario_name(h).to_owned(),
+                crowd::Act::Flee(true) => "flee SPRINTING".to_owned(),
+                crowd::Act::Flee(false) => "flee walking".to_owned(),
+                _ => format!("{a:?}"),
+            };
+            self.log(&format!("people: {temper:?} {e:x?} {what} at {away:.1} m"));
+        }
+        if now - c.said > 15.0 {
+            c.said = now;
+            let [f, sc, cw, sp] = c.obeyed;
+            self.log(&format!("people: {} near the drone, {busy} busy with it; the game went along with flee {}/{}, sprint {}/{}, scenarios {}/{}, cower {}/{}",
+                c.people.len(), f.0, f.0 + f.1, sp.0, sp.0 + sp.1, sc.0, sc.0 + sc.1, cw.0, cw.0 + cw.1));
+        }
     }
 }
 
@@ -686,8 +1009,8 @@ impl<G: Game> Fpv<G> {
     fn rates(&self) -> [[f64; 3]; 3] {
         std::array::from_fn(|a| std::array::from_fn(|k| self.game.number(a * 3 + k)))
     }
-    fn change(&self, row: usize, way: f64, fast: bool) {
-        if row == 0 {
+    fn change(&self, row: Option<usize>, way: f64, fast: bool) {
+        let Some(i) = row else {
             let n = PRESETS.len();
             let next = match (preset(self.rates()), way > 0.0) {
                 (Some(i), true) => (i + 1) % n,
@@ -695,44 +1018,77 @@ impl<G: Game> Fpv<G> {
                 (None, _) => 1,
             };
             return self.set_rates(PRESETS[next].1);
+        };
+        let (_, _, _, _, lo, hi, step) = NUMBERS[i];
+        // the drone goes round, the rest stop at their ends
+        if i == DRONE {
+            let n = FRAMES.len() as f64;
+            return self.game.set_number(i, (self.game.number(i).round() + way.signum() + n) % n);
         }
-        let (_, _, _, _, lo, hi, step) = NUMBERS[row - 1];
-        let i = row - 1;
         self.game.set_number(i, moved(self.game.number(i), way * if fast { 5.0 } else { 1.0 }, lo, hi, step));
     }
+    fn value(&self, row: Option<usize>) -> (&'static str, String) {
+        let Some(i) = row else { return ("Rates preset", preset(self.rates()).map_or("Custom", |i| PRESETS[i].0).to_owned()) };
+        let (n, v) = (NUMBERS[i], self.game.number(i));
+        let text = if SWITCHES.contains(&i) { if v > 0.5 { "On" } else { "Off" }.to_owned() }
+            else if i == DRONE { self.frame().name.to_owned() }
+            else if i == POWER || i == DRAG { format!("x{v:.2}") }
+            else if n.6 < 1.0 { format!("{v:.2}") } else { format!("{v:.0}") };
+        (n.1, text)
+    }
 
-    fn draw_menu(&self, o: &dyn Canvas, row: usize, active: bool) {
+    fn draw_menu(&self, o: &dyn Canvas, page: Page, row: usize) {
+        let Some(list) = page.rows() else { return };
         let k = osd::scale(o);
         let (white, grey, blue) = ([0.95, 0.96, 0.98, 1.0], [0.65, 0.69, 0.75, 1.0], [0.35, 0.72, 1.0, 1.0]);
         let colours = [[1.0, 0.45, 0.4, 1.0], [0.45, 0.9, 0.55, 1.0], [0.4, 0.65, 1.0, 1.0]];
         let (x, y, line) = (40.0 * k, 90.0 * k, 29.0 * k);
-        let (wide, rows) = (400.0 * k, NUMBERS.len() + 1);
+        let (wide, rows) = (400.0 * k, list.len());
+        let row = row.min(rows - 1);
         let tall = 56.0 * k + line * rows as f32 + 84.0 * k;
         o.rect(x, y, wide, tall, [0.04, 0.05, 0.07, 0.88], 10.0 * k);
         o.text(x + 18.0 * k, y + 14.0 * k, "GRAND THEFT DRONE VI", 1.2 * k, white);
-        let rates = self.rates();
-        for r in 0..rows {
+        for (r, entry) in list.iter().enumerate() {
             let top = y + 52.0 * k + line * r as f32;
-            if r == row && active { o.rect(x + 8.0 * k, top - 3.0 * k, wide - 16.0 * k, line - 2.0 * k, [0.35, 0.72, 1.0, 0.22], 5.0 * k); }
-            let (name, value) = if r == 0 {
-                ("Rates preset", preset(rates).map_or("Custom", |i| PRESETS[i].0).to_owned())
-            } else {
-                let (n, v) = (NUMBERS[r - 1], self.game.number(r - 1));
-                (n.1, if [LOOK, AIR_SOUND].contains(&(r - 1)) { if v > 0.5 { "On" } else { "Off" }.to_owned() } else if n.6 < 1.0 { format!("{v:.2}") } else { format!("{v:.0}") })
-            };
-            let value = if r == row && active { format!("<  {value}  >") } else { value };
-            let colour = if r == row && active { white } else if (1..10).contains(&r) { colours[(r - 1) / 3] } else { grey };
+            if r == row { o.rect(x + 8.0 * k, top - 3.0 * k, wide - 16.0 * k, line - 2.0 * k, [0.35, 0.72, 1.0, 0.22], 5.0 * k); }
+            let (name, value) = self.value(*entry);
+            let value = if r == row { format!("<  {value}  >") } else { value };
+            let colour = match entry { _ if r == row => white, Some(i) if *i < 9 => colours[i / 3], _ => grey };
             o.text(x + 18.0 * k, top, name, 0.95 * k, colour);
             let tw = o.measure(&value, 0.95 * k).0;
-            o.text(x + wide - 18.0 * k - tw, top, &value, 0.95 * k, if r == row && active { blue } else { white });
+            o.text(x + wide - 18.0 * k - tw, top, &value, 0.95 * k, if r == row { blue } else { white });
         }
         let foot = y + 60.0 * k + line * rows as f32;
-        let about = if row == 0 { "Sets all nine rates at once." } else { NUMBERS[row - 1].2 };
+        let about = match list[row] { None => "Sets all nine rates at once.", Some(i) => NUMBERS[i].2 };
         for (i, part) in wrap(about, 48).iter().enumerate() { o.text(x + 18.0 * k, foot + 20.0 * k * i as f32, part, 0.75 * k, white); }
-        o.text(x + 18.0 * k, foot + 46.0 * k, if active { "Arrows change, Shift = faster, Backspace = default, Tab = OSD" } else { "Tab = edit these" }, 0.7 * k, grey);
+        o.text(x + 18.0 * k, foot + 46.0 * k, "Arrows change, Shift = faster, Backspace = default, Tab = next page", 0.7 * k, grey);
 
+        let (px, py) = (x + wide + 14.0 * k, y);
+        if page == Page::Drones {
+            // the drone's card: what it is, and what it is like to fly
+            let f = self.frame();
+            let (cw, ch) = (330.0 * k, 250.0 * k);
+            o.rect(px, py, cw, ch, [0.04, 0.05, 0.07, 0.88], 10.0 * k);
+            o.text(px + 16.0 * k, py + 14.0 * k, &f.name.to_uppercase(), 1.1 * k, if f.bomb { [1.0, 0.45, 0.3, 1.0] } else { white });
+            for (i, part) in wrap(f.about, 44).iter().enumerate() { o.text(px + 16.0 * k, py + 46.0 * k + 19.0 * k * i as f32, part, 0.75 * k, grey); }
+            let weight = if f.grams >= 1000 { format!("{:.1} kg", f64::from(f.grams) / 1000.0) } else { format!("{} g", f.grams) };
+            let facts = [
+                ("Weight", weight), ("Props", f.props.to_owned()), ("Battery", format!("{}S", f.cells)),
+                ("Thrust to weight", format!("{:.1} : 1", f.power * self.game.number(POWER))),
+                ("Agility", format!("{:.0} %", f.rate_scale * 100.0)),
+            ];
+            for (i, (name, v)) in facts.iter().enumerate() {
+                let top = py + 110.0 * k + 25.0 * k * i as f32;
+                o.text(px + 16.0 * k, top, name, 0.85 * k, grey);
+                let tw = o.measure(v, 0.85 * k).0;
+                o.text(px + cw - 16.0 * k - tw, top, v, 0.85 * k, white);
+            }
+            return;
+        }
+        if page != Page::Rates { return; }
+        let rates = self.rates();
         // the rate curves: stick from centre to full, against degrees per second
-        let (px, py, size) = (x + wide + 14.0 * k, y, 260.0 * k);
+        let size = 260.0 * k;
         o.rect(px, py, size, size + 34.0 * k, [0.04, 0.05, 0.07, 0.88], 10.0 * k);
         let most = rates.iter().map(|r| r[1].max(r[0])).fold(100.0, f64::max);
         o.text(px + 14.0 * k, py + 10.0 * k, &format!("{most:.0} deg/s at full stick"), 0.75 * k, grey);
@@ -830,11 +1186,15 @@ impl<G: Game> Fpv<G> {
             || s.keys.as_ref().is_some_and(Keys::listening);
         if vk == VK_TAB && modifiers == 0 && !busy {
             s.page = match s.page {
+                Page::Drones => Page::Rates,
                 Page::Rates => Page::Osd,
-                Page::Osd => Page::Controls,
+                Page::Osd => Page::Settings,
+                Page::Settings => Page::Controls,
                 Page::Controls if G::OWN_KEYS => Page::Keys,
-                _ => Page::Rates,
+                _ => Page::Drones,
             };
+            s.menu = Some(0);
+            s.row = 0;
             return true;
         }
         if s.page == Page::Keys {
@@ -845,7 +1205,7 @@ impl<G: Game> Fpv<G> {
             return true;
         }
         if vk == VK_TAB { return true; }
-        if s.page != Page::Rates {
+        let Some(list) = s.page.rows() else {
             let key = match vk {
                 VK_UP | VK_W => Key::Up,
                 VK_DOWN | VK_S => Key::Down,
@@ -866,15 +1226,15 @@ impl<G: Game> Fpv<G> {
             }
             if key == Key::Leave && !busy { s.menu = None; }
             return true;
-        }
-        let rows = NUMBERS.len() + 1;
+        };
+        let rows = list.len();
+        let row = row.min(rows - 1);
         match vk {
             VK_UP => s.menu = Some((row + rows - 1) % rows),
             VK_DOWN => s.menu = Some((row + 1) % rows),
-            VK_LEFT => self.change(row, -1.0, modifiers & MOD_SHIFT != 0),
-            VK_RIGHT => self.change(row, 1.0, modifiers & MOD_SHIFT != 0),
-            VK_BACK if row > 0 => self.game.set_number(row - 1, NUMBERS[row - 1].3),
-            VK_BACK => self.set_rates(PRESETS[1].1),
+            VK_LEFT => self.change(list[row], -1.0, modifiers & MOD_SHIFT != 0),
+            VK_RIGHT => self.change(list[row], 1.0, modifiers & MOD_SHIFT != 0),
+            VK_BACK => match list[row] { Some(i) => self.game.set_number(i, NUMBERS[i].3), None => self.set_rates(PRESETS[1].1) },
             VK_ESCAPE => s.menu = None,
             _ => return false,
         }
@@ -901,6 +1261,7 @@ impl<G: Game> Fpv<G> {
             osd.settle();
             self.keep_osd(osd);
         }
+        if s.flight.is_some() && let Some(cam) = s.cam { tags(c, &s.tags, cam, s.wide); }
         let editing = s.menu.is_some() && s.page == Page::Osd;
         if let Some(f) = &s.flight { osd.draw(c, &show(f, s.now.alive), editing); } else if editing { osd.draw(c, &Show::example(), true); }
         // the lists would cover what is being moved
@@ -909,12 +1270,12 @@ impl<G: Game> Fpv<G> {
             match s.page {
                 Page::Controls => controls.panel(c, &devices, self.pads.denied.lock().unwrap_or_else(|e| e.into_inner()).as_deref()),
                 Page::Keys => s.keys.get_or_insert_with(|| Keys::load(&self.game.load("keys"))).panel(c),
-                _ => self.draw_menu(c, row, s.page == Page::Rates),
+                page => self.draw_menu(c, page, row),
             }
             osd.panel(c, s.page == Page::Osd);
             let k = osd::scale(c);
-            let pages: &[(Page, &str)] = if G::OWN_KEYS { &[(Page::Rates, "RATES"), (Page::Osd, "OSD"), (Page::Controls, "CONTROLS"), (Page::Keys, "KEYS")] }
-                else { &[(Page::Rates, "RATES"), (Page::Osd, "OSD"), (Page::Controls, "CONTROLS")] };
+            let all = [(Page::Drones, "DRONES"), (Page::Rates, "RATES"), (Page::Osd, "OSD"), (Page::Settings, "SETTINGS"), (Page::Controls, "CONTROLS"), (Page::Keys, "KEYS")];
+            let pages = &all[..if G::OWN_KEYS { 6 } else { 5 }];
             for (i, &(page, name)) in pages.iter().enumerate() {
                 let (x, on) = ((40.0 + 130.0 * i as f32) * k, s.page == page);
                 c.rect(x, 50.0 * k, 122.0 * k, 32.0 * k, if on { [0.12, 0.33, 0.5, 0.95] } else { [0.04, 0.05, 0.07, 0.88] }, 6.0 * k);

@@ -202,6 +202,12 @@ impl Game for Vice {
         unsafe { std::ptr::copy_nonoverlapping((base + at) as *const u8, to.as_mut_ptr(), to.len()) };
         true
     }
+    fn peek(&self, at: usize, to: &mut [u8]) -> bool {
+        if at < 0x10000 || !reachable(at, to.len(), false) { return false; }
+        // SAFETY: committed, readable memory, checked just above.
+        unsafe { std::ptr::copy_nonoverlapping(at as *const u8, to.as_mut_ptr(), to.len()) };
+        true
+    }
     fn write(&self, at: usize, bytes: &[u8]) -> bool {
         let Some(base) = game_base() else { return false };
         if !reachable(base + at, bytes.len(), true) { return false; }

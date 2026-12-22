@@ -2,11 +2,13 @@
 
 Real FPV for GTA VI on [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b), and on Vodka and LARP through ViceHook (Linux and Windows). Fly with your own RC radio or a gamepad, in free roam and in the game's drone races.
 
+- Three drones with real-world numbers: a 25 g micro whoop, a 6S 5 inch, and a 3.2 kg 10 inch bomber that explodes when it crashes
 - Own flight physics: rates, gravity, power, drag, and wind that follows the game's weather
+- People notice the drone: they turn to look, film it, cheer, fold their arms or cower, and if you follow them they walk off or sprint away. Each has a temper of their own
 - In races it flies the game's own drone. In free roam it is an invisible camera drone you can start anywhere
 - Radios and gamepads are read directly, with live bars and rebinding in the menu
 - An on-screen display you can arrange: home arrow, speed, height, sticks, horizon and more
-- Motor sound made by the mod, which follows the throttle
+- Motor sound made by the mod, which follows the throttle and the drone's size
 - One settings file on Vodka / LARP for keys, rates, display layout and controls, with keys you can rebind in the menu
 
 ## What you need
@@ -38,7 +40,7 @@ Your settings are kept by PengVIn, and the keys can be changed in PengVIn's own 
 |---|---|
 | F10 | Start or stop flying |
 | Shift + F10 | Back to the launch spot |
-| F11 | Menu. Tab switches between Rates, OSD and Controls |
+| F11 | Menu. Tab switches between Drones, Rates, OSD, Settings and Controls |
 
 ## Install on Vodka or LARP
 1. You need `ViceHook.dll` in the `mods` folder beside `vodka.exe` (or LARP's). If you already use the Kerosene mod menu, you have it. If not, get it from either place:
@@ -54,9 +56,22 @@ Vodka uses F10 itself, so the keys are different here. Change them on the menu's
 |---|---|
 | F2 | Start or stop flying |
 | Shift + F2 | Back to the launch spot |
-| F11 | Menu. Tab switches between Rates, OSD, Controls and Keys |
+| F11 | Menu. Tab switches between Drones, Rates, OSD, Settings, Controls and Keys |
 
 Put the throttle down to arm, then up to fly.
+
+## The menu
+- **Drones:** pick the drone. Power and Air drag change it from how it is built (1 is as built).
+- **Rates:** a preset or your own rates, with their curves.
+- **OSD:** what the display shows, and where.
+- **Settings:** camera tilt and field of view, the game drone's grainy camera look, sound, wind, and how much people react (People labels shows over each person what they think of the drone).
+- **Controls** (and **Keys** on Vodka / LARP): your radio or gamepad, and the keys.
+
+| Drone | Weight | Thrust to weight | Top speed | |
+|---|---|---|---|---|
+| Micro whoop (65 mm, 1S) | 25 g | 3.2 : 1 | about 35 km/h | Floaty, the wind throws it around, bounces off walls |
+| 5 inch 6S | 650 g | 9.5 : 1 | about 170 km/h | Fast and punchy freestyle |
+| 10 inch bomber | 3.2 kg | 3 : 1 | about 100 km/h | Heavy and slow to turn. Any crash sets off its bomb; a new one waits where you started |
 
 ### On Linux: make ViceHook draw into the game's picture
 The menu and display are drawn by ViceHook. Under Proton it draws in a window of its own over the game, in software, which looks blurry and doubled. Make a file `ViceHook.ini` beside `ViceHook.dll` (or add to it) with:
@@ -88,6 +103,9 @@ cp target/x86_64-pc-windows-gnu/release/fpv_drone.dll /path/to/vodka/mods/GrandT
 ```
 
 Everything but `src/pengvin.rs` and `src/pads.rs` (PengVIn, Linux) and `src/vicehook.rs` and `src/pads_win.rs` (ViceHook, Windows) is shared, so another loader needs only those files of its own.
+
+## Changes
+See [CHANGELOG.md](CHANGELOG.md) for what each version added.
 
 ## License
 GPL-3.0-or-later. Not affiliated with Rockstar Games or Take-Two. Contains no game files.

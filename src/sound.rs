@@ -28,6 +28,8 @@ pub struct Sound {
     /// Counts knocks, and how fast the last one was.
     pub knocks: u32,
     pub knock: f32,
+    /// Motor pitch compared with a 5 inch's (a small drone whines, a big one drones); 0 is 1.
+    pub pitch: f32,
 }
 
 pub struct Synth {
@@ -66,12 +68,14 @@ impl Synth {
             if self.volume > 0.0005 { self.knock = (s.knock / 12.0).clamp(0.1, 1.0); }
             self.knocks = s.knocks;
         }
+        let k = if s.pitch > 0.0 { s.pitch } else { 1.0 };
+        let (full, idle) = (FULL * k, IDLE * k);
         let goal: [f32; 4] = std::array::from_fn(|m| {
             if !s.on { return 0.0; }
             let e = s.effort;
             let load = s.load + 0.22 * (MIX[m][0] * e[1] + MIX[m][1] * e[0] + MIX[m][2] * e[2]);
             // thrust goes with the square of the speed
-            (FULL * load.clamp(0.0, 1.0).sqrt()).max(IDLE) * UNLIKE[m]
+            (full * load.clamp(0.0, 1.0).sqrt()).max(idle) * UNLIKE[m]
         });
         let loud = if heard { s.volume } else { 0.0 };
         for frame in out.chunks_exact_mut(2) {
@@ -86,7 +90,7 @@ impl Synth {
                 self.shiver[m] += (n * 9.0 - self.shiver[m]) * (TAU * 18.0 / RATE);
                 let turns = self.turns[m] * (1.0 + self.shiver[m] * (0.012 + 0.10 * s.wash));
                 self.phase[m] = (self.phase[m] + TAU * turns / RATE) % TAU;
-                let (p, x) = (self.phase[m], (turns / FULL).clamp(0.0, 1.1));
+                let (p, x) = (self.phase[m], (turns / full).clamp(0.0, 1.1));
                 let blade = 3.0 * p;
                 // brighter as it goes faster
                 let bright = 0.35 + 0.45 * x;
@@ -100,7 +104,7 @@ impl Synth {
                 self.hiss[m] += (n - self.hiss[m]) * edge;
                 let rush = (n - self.hiss[m]) * 0.5 + self.hiss[m] * 0.6;
                 let rush = rush * (1.0 + 0.6 * blade.sin()) * (0.10 + 0.35 * x);
-                let spinning = (self.turns[m] / IDLE).min(1.0);
+                let spinning = (self.turns[m] / idle).min(1.0);
                 let part = (tone + rush) * (0.05 + 0.95 * x * x) * spinning * spinning;
                 let (l, r) = if m % 2 == 0 { (0.75, 0.5) } else { (0.5, 0.75) };
                 left += part * l;
@@ -154,7 +158,7 @@ mod tests {
         let pitch = (12..360).map(|i| i as f32 * 5.0).max_by(|a, b| power(*a).total_cmp(&power(*b))).unwrap();
         (rms, pitch)
     }
-    const FLY: Sound = Sound { on: true, load: 0.0, effort: [0.0; 3], air: 0.0, wash: 0.0, volume: 0.5, knocks: 0, knock: 0.0 };
+    const FLY: Sound = Sound { on: true, load: 0.0, effort: [0.0; 3], air: 0.0, wash: 0.0, volume: 0.5, knocks: 0, knock: 0.0, pitch: 1.0 };
     #[test]
     fn more_throttle_is_higher_and_louder() {
         let heard: Vec<(f32, f32)> = [0.0, 0.1, 0.3, 0.6, 1.0].iter().map(|&load| listen(Sound { load, ..FLY })).collect();

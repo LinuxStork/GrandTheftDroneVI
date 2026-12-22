@@ -32,6 +32,8 @@ pub trait Game: Send + Sync + 'static {
     fn block(&self, all: bool);
     /// The game image's memory, counted from its start. False where it cannot be reached.
     fn read(&self, at: usize, to: &mut [u8]) -> bool;
+    /// Reads the game's memory at an address (not an offset), checked: false when it is not readable.
+    fn peek(&self, at: usize, to: &mut [u8]) -> bool;
     fn write(&self, at: usize, bytes: &[u8]) -> bool;
     /// The settings that are numbers (`NUMBERS`), and whether the game's drone is muted.
     fn number(&self, i: usize) -> f64;

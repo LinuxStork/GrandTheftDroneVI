@@ -54,7 +54,52 @@ pub struct Tune {
     /// How the air around it moves, and how hard gusts turn it (radians per second).
     pub wind: V,
     pub shake: V,
+    /// Seconds for its turning and its motors to catch up with the sticks (props' inertia), and how
+    /// much of the rates it can reach (a heavy one cannot flip as fast).
+    pub spin_lag: f64,
+    pub motor_lag: f64,
+    pub rate_scale: f64,
 }
+
+/// A kind of drone, with numbers like a real one's.
+pub struct Frame {
+    pub name: &'static str,
+    pub about: &'static str,
+    /// For the menu: weight with battery, props, battery cells.
+    pub grams: u32,
+    pub props: &'static str,
+    pub cells: u32,
+    /// Thrust over weight, and drag for its size and weight (the wind pushes a light one more).
+    pub power: f64,
+    pub drag: f64,
+    pub spin_lag: f64,
+    pub motor_lag: f64,
+    pub rate_scale: f64,
+    /// Metres from its middle to its edge, and the hit (m/s) that wrecks it.
+    pub radius: f64,
+    pub crash: f64,
+    /// Motor pitch compared with a 5 inch's.
+    pub pitch: f64,
+    /// It carries a bomb that goes off when it crashes.
+    pub bomb: bool,
+}
+pub const FRAMES: [Frame; 3] = [
+    Frame {
+        name: "Micro whoop", about: "65 mm, 1S. Ducted, slow and floaty; bounces off walls. Wind throws it around.",
+        grams: 25, props: "31 mm", cells: 1, power: 3.2, drag: 15.5, spin_lag: 0.02, motor_lag: 0.025, rate_scale: 1.0,
+        radius: 0.045, crash: 14.0, pitch: 1.9, bomb: false,
+    },
+    Frame {
+        name: "5 inch 6S", about: "Freestyle beast: 9.5 to 1 thrust, punchy, 170 km/h flat out.",
+        grams: 650, props: "5.1 inch", cells: 6, power: 9.5, drag: 2.05, spin_lag: 0.025, motor_lag: 0.035, rate_scale: 1.0,
+        radius: 0.12, crash: 7.0, pitch: 1.0, bomb: false,
+    },
+    Frame {
+        name: "10 inch bomber", about: "Heavy lifter with a bomb: slow to turn, keeps its momentum. A crash sets it off.",
+        grams: 3200, props: "10 inch", cells: 6, power: 3.0, drag: 1.95, spin_lag: 0.09, motor_lag: 0.11, rate_scale: 0.55,
+        radius: 0.28, crash: 4.0, pitch: 0.38, bomb: true,
+    },
+];
 
 /// The wind at `t` seconds for the weather's speed (m/s) and rain (0..1): it wanders around the
 /// direction `from`, and gusts, more so in rain. Also how it shakes the drone.
@@ -86,16 +131,16 @@ impl Drone {
         let n = (time / 0.001).ceil().max(1.0) as u32;
         let dt = time / f64::from(n);
         let want = if armed {
-            let r = |x: f64, k: usize| rate(x, t.rates[k][0], t.rates[k][1], t.rates[k][2]);
+            let r = |x: f64, k: usize| rate(x, t.rates[k][0], t.rates[k][1], t.rates[k][2]) * t.rate_scale;
             add([-r(i.pitch, 1), r(i.roll, 0), -r(i.yaw, 2)], t.shake)
         } else { [0.0; 3] };
         // idle thrust keeps full control at zero throttle, as air mode does
         let push = if armed { g * t.power * (0.005 + 0.995 * i.throttle.clamp(0.0, 1.0).powf(1.5)) } else { 0.0 };
         for _ in 0..n {
-            let quick = (dt / if armed { 0.025 } else { 0.6 }).min(1.0);
+            let quick = (dt / if armed { t.spin_lag } else { 0.6 }).min(1.0);
             self.effort = std::array::from_fn(|k| if armed { ((want[k] - self.spin[k]) / 4.0).clamp(-1.0, 1.0) } else { 0.0 });
             self.spin = std::array::from_fn(|k| self.spin[k] + (want[k] - self.spin[k]) * quick);
-            self.thrust += (push - self.thrust) * (dt / 0.04).min(1.0);
+            self.thrust += (push - self.thrust) * (dt / t.motor_lag).min(1.0);
             self.q = qmul(self.q, turn(mul(self.spin, dt)));
             let size = self.q.iter().map(|v| v * v).sum::<f64>().sqrt();
             self.q = self.q.map(|v| v / size);
@@ -127,7 +172,46 @@ impl Drone {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const T: Tune = Tune { rates: [[70.0, 670.0, 0.0]; 3], power: 7.0, drag: 1.0, gravity: 1.0, wind: [0.0; 3], shake: [0.0; 3] };
+    const T: Tune = Tune { rates: [[70.0, 670.0, 0.0]; 3], power: 7.0, drag: 1.0, gravity: 1.0, wind: [0.0; 3], shake: [0.0; 3],
+        spin_lag: 0.025, motor_lag: 0.04, rate_scale: 1.0 };
+    fn tune(f: &Frame) -> Tune { Tune { power: f.power, drag: f.drag, spin_lag: f.spin_lag, motor_lag: f.motor_lag, rate_scale: f.rate_scale, ..T } }
+    /// Flat out level: the speed it settles at, tilted just enough to hold its height.
+    fn top_speed(f: &Frame) -> f64 {
+        let t = tune(f);
+        let tilt = (1.0 / f.power).acos();
+        let mut d = Drone::at([0.0; 3], 0.0);
+        d.q = turn([-tilt, 0.0, 0.0]);
+        for _ in 0..3000 {
+            let mut i = Input { throttle: 1.0, ..Default::default() };
+            i.pitch = 0.0;
+            d.step(i, true, Tune { rates: [[0.0; 3]; 3], ..t }, 0.01);
+            d.vel[2] = 0.0;
+            d.pos[2] = 0.0;
+        }
+        len(d.vel)
+    }
+    #[test]
+    fn the_drones_are_like_real_ones() {
+        let speeds: Vec<f64> = FRAMES.iter().map(top_speed).collect();
+        println!("top speeds, km/h: {:?}", speeds.iter().map(|v| (v * 3.6).round()).collect::<Vec<_>>());
+        assert!((25.0..55.0).contains(&(speeds[0] * 3.6)), "whoop {speeds:?}");
+        assert!((140.0..200.0).contains(&(speeds[1] * 3.6)), "5 inch {speeds:?}");
+        assert!((70.0..130.0).contains(&(speeds[2] * 3.6)), "10 inch {speeds:?}");
+        // the wind blows the light one along fastest
+        let blown = |f: &Frame| {
+            let mut d = Drone::at([0.0; 3], 0.0);
+            for _ in 0..100 { d.step(Input::default(), true, Tune { wind: [10.0, 0.0, 0.0], ..tune(f) }, 0.01); }
+            d.vel[0]
+        };
+        assert!(blown(&FRAMES[0]) > 2.0 * blown(&FRAMES[1]) && blown(&FRAMES[1]) > blown(&FRAMES[2]) * 0.9);
+        // the heavy one turns slowest
+        let roll = |f: &Frame| {
+            let mut d = Drone::at([0.0; 3], 0.0);
+            for _ in 0..10 { d.step(Input { roll: 1.0, throttle: 0.3, ..Default::default() }, true, tune(f), 0.01); }
+            d.spin[1]
+        };
+        assert!(roll(&FRAMES[2]) < roll(&FRAMES[1]) * 0.5);
+    }
     fn fly(i: Input, armed: bool, s: f64) -> Drone {
         let mut d = Drone::at([0.0; 3], 0.0);
         for _ in 0..(s * 100.0) as u32 { d.step(i, armed, T, 0.01); }
