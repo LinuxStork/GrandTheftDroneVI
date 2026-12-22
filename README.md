@@ -14,7 +14,7 @@ Real FPV for GTA VI on [PengVIn](https://radicle.network/nodes/iris.radicle.netw
 
 Made and tested with game version 1.0.2.1 and a Radiomaster Pocket. Other versions, radios and gamepads may work but have not been tested much.
 
-> **The Vodka / LARP version is new.** On Linux (under Proton) it works, but the menu and on-screen display look broken, as other ViceHook mods do there too. On Windows it has not been tested at all. The PengVIn version is the tested one.
+> **The Vodka / LARP version is new.** It is tested on Linux (Vodka and LARP under Proton). It draws its menu and display into the game's own Direct3D 12 picture, the same way on Windows, but on Windows it has not been tested yet: tell us if it works.
 
 ## Install on PengVIn
 1. Download `grand-theft-drone-vi.zip` from this repo's **Releases** page and unpack it into `~/.local/share/PengVIn/mods/`. You should end up with:
@@ -54,6 +54,8 @@ Vodka uses F10 itself, so the keys are different here. Change them on the menu's
 
 Put the throttle down to arm, then up to fly.
 
+The menu, display and messages are drawn into the game's picture by the mod itself (it hooks the Direct3D 12 swap chain's Present), so there is nothing else to install, and ViceHook's own overlay window is not used. It works alongside other Direct3D 12 overlays such as Menyoo DX12. `ViceHook.log` in the `mods` folder says whether the hooks went in.
+
 ## If your controller is not found
 F11, then Controls, says what is wrong. On PengVIn, if Linux does not let you read it, your user needs access to `/dev/input`: most systems give that by themselves, some want you in the `input` group.
 
@@ -73,7 +75,11 @@ cargo build --release --target x86_64-pc-windows-gnu
 cp target/x86_64-pc-windows-gnu/release/fpv_drone.dll /path/to/vodka/mods/GrandTheftDroneVI.asi
 ```
 
-Everything but `src/pengvin.rs` and `src/pads.rs` (PengVIn, Linux) and `src/vicehook.rs` and `src/pads_win.rs` (ViceHook, Windows) is shared, so another loader needs only those two files of its own.
+Everything but `src/pengvin.rs` and `src/pads.rs` (PengVIn, Linux) and `src/vicehook.rs`, `src/pads_win.rs` and `src/dx12.rs` (ViceHook, Windows) is shared, so another loader needs only those files of its own.
+
+`examples/dx12_demo.rs` tries the Direct3D 12 drawing without the game: build it with `cargo build --release --target x86_64-pc-windows-gnu --example dx12_demo` and run the `.exe` on Windows or under Proton. It opens a window drawn like a game, with a sample menu drawn into it.
 
 ## License
 GPL-3.0-or-later. Not affiliated with Rockstar Games or Take-Two. Contains no game files.
+
+The Vodka / LARP version draws its text in Inter SemiBold (`fonts/`), by the Inter Project Authors (https://github.com/rsms/inter), under the SIL Open Font License 1.1 (`fonts/OFL.txt`).

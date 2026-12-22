@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::game::{Game, MOD_ALT, MOD_CTRL, MOD_SHIFT};
 use crate::keys::{self, Keys};
 use crate::settings::Settings;
-use crate::{EXISTS, Fpv, NUMBERS, PLAYER_PED_ID, osd, pads_win, sound};
+use crate::{EXISTS, Fpv, NUMBERS, PLAYER_PED_ID, draw, dx12, osd, pads_win, sound};
 
 type H = *mut c_void;
 type KeyHandler = extern "C" fn(u32, u16, u8, i32, i32, i32, i32);
@@ -25,14 +25,9 @@ unsafe extern "system" {
     fn GetModuleHandleExW(flags: u32, name: *const u16, out: *mut H) -> i32;
     fn GetTempPathW(size: u32, out: *mut u16) -> u32;
     fn VirtualQuery(at: *const c_void, info: *mut Region, size: usize) -> usize;
-    fn GetCurrentProcessId() -> u32;
 }
 #[link(name = "user32", kind = "raw-dylib")]
 unsafe extern "system" {
-    fn FindWindowW(class: *const u16, title: *const u16) -> H;
-    fn GetForegroundWindow() -> H;
-    fn GetWindowThreadProcessId(window: H, process: *mut u32) -> u32;
-    fn GetClientRect(window: H, rect: *mut [i32; 4]) -> i32;
     fn GetAsyncKeyState(vk: i32) -> i16;
 }
 #[link(name = "winmm", kind = "raw-dylib")]
@@ -60,9 +55,6 @@ struct Vh {
     key_register: unsafe extern "C" fn(KeyHandler),
     key_unregister: unsafe extern "C" fn(KeyHandler),
     block: unsafe extern "C" fn(u32),
-    draw_rect: unsafe extern "C" fn(f32, f32, f32, f32, u32),
-    draw_text: unsafe extern "C" fn(*const u8, f32, f32, f32, u32, i32),
-    notify: unsafe extern "C" fn(*const u8),
     log_line: unsafe extern "C" fn(*const u8),
     game_base: unsafe extern "C" fn() -> *mut c_void,
     game_version: unsafe extern "C" fn() -> u32,
@@ -82,7 +74,7 @@ impl Vh {
                 script_register: get!("scriptRegister"), script_unregister: get!("scriptUnregister"), script_wait: get!("scriptWait"),
                 native_init: get!("nativeInit"), native_push: get!("nativePush64"), native_call: get!("nativeCall"), native_exists: get!("nativeExists"),
                 key_register: get!("keyboardHandlerRegister"), key_unregister: get!("keyboardHandlerUnregister"), block: get!("blockGameInput"),
-                draw_rect: get!("drawRect"), draw_text: get!("drawText"), notify: get!("showNotification"), log_line: get!("logLine"),
+                log_line: get!("logLine"),
                 game_base: get!("getGameBase"), game_version: get!("getGameVersion"),
             })
         }
@@ -111,17 +103,33 @@ fn reachable(at: usize, len: usize, write: bool) -> bool {
     fits && readable && (!write || writable)
 }
 
-pub struct Vice { file: PathBuf, saved: Mutex<(Settings, Option<Instant>)>, said: Mutex<bool> }
+pub struct Vice { file: PathBuf, saved: Mutex<(Settings, Option<Instant>)>, said: Mutex<bool>, message: Mutex<Option<(String, Instant)>> }
 impl Vice {
     fn new(vh: &Vh) -> Self {
         let file = settings_folder().join(FILE);
         let read = std::fs::read_to_string(&file);
-        let me = Self { saved: Mutex::new((read.as_deref().map(Settings::parse).unwrap_or_default(), None)), file, said: Mutex::new(false) };
+        let me = Self { saved: Mutex::new((read.as_deref().map(Settings::parse).unwrap_or_default(), None)), file, said: Mutex::new(false), message: Mutex::new(None) };
         let made = read.is_err() && me.save();
         let line = format!("[Grand Theft Drone VI] settings: {}{}", me.file.display(), if made { " (made it)" } else { "" });
         // SAFETY: a NUL-ended string for the duration of the call.
         unsafe { (vh.log_line)(c_text(&line).as_ptr()) };
         me
+    }
+    /// The last message, for 4 s, fading in its last half second.
+    fn draw_message(&self, c: &dyn osd::Canvas) {
+        let mut m = self.message.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((text, at)) = m.as_ref() else { return };
+        let age = at.elapsed().as_secs_f32();
+        if age > 4.0 { *m = None; return; }
+        let fade = ((4.0 - age) / 0.5).min(1.0);
+        let (w, _) = c.size();
+        let k = osd::scale(c);
+        let size = 1.15 * k;
+        let (tw, th) = c.measure(text, size);
+        let pad = 12.0 * k;
+        let (x, y) = ((w - tw) / 2.0, 70.0 * k);
+        c.rect(x - pad, y - pad, tw + 2.0 * pad, th + 2.0 * pad, [0.05, 0.06, 0.08, 0.85 * fade], 8.0 * k);
+        c.text(x, y, text, size, [1.0, 1.0, 1.0, fade]);
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, (Settings, Option<Instant>)> { self.saved.lock().unwrap_or_else(|e| e.into_inner()) }
     fn save(&self) -> bool {
@@ -161,9 +169,10 @@ impl Game for Vice {
         // SAFETY: a NUL-ended string for the duration of the call.
         if let Some(vh) = VH.get() { unsafe { (vh.log_line)(c_text(&format!("[Grand Theft Drone VI] {text}")).as_ptr()) } }
     }
+    /// Drawn into the game's picture at the top of the picture: ViceHook's notifications open its window over
+    /// the game, which under Linux takes the game out of full screen.
     fn toast(&self, text: &str) {
-        // SAFETY: as in `log`.
-        if let Some(vh) = VH.get() { unsafe { (vh.notify)(c_text(text).as_ptr()) } }
+        *self.message.lock().unwrap_or_else(|e| e.into_inner()) = Some((text.to_owned(), Instant::now()));
     }
     fn block(&self, all: bool) {
         // SAFETY: a plain call; it lasts this frame.
@@ -223,63 +232,26 @@ fn settings_folder() -> PathBuf {
     mine.or(hook).and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The game window's size: ViceHook draws in fractions of it.
-fn window() -> (f32, f32) {
-    static SEEN: Mutex<Option<(Instant, (f32, f32))>> = Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, size)) = *seen && at.elapsed() < Duration::from_secs(1) { return size; }
-    // SAFETY: plain calls with our own buffers.
-    let size = unsafe {
-        let mut w = FindWindowW(wide("sgaWindowClass").as_ptr(), std::ptr::null());
-        if w.is_null() {
-            let front = GetForegroundWindow();
-            let mut pid = 0;
-            GetWindowThreadProcessId(front, &mut pid);
-            if pid == GetCurrentProcessId() { w = front; }
-        }
-        let mut r = [0i32; 4];
-        (!w.is_null() && GetClientRect(w, &mut r) != 0 && r[2] > r[0] + 100 && r[3] > r[1] + 100)
-            .then(|| ((r[2] - r[0]) as f32, (r[3] - r[1]) as f32))
-    };
-    let size = size.or(seen.map(|s| s.1)).unwrap_or((1920.0, 1080.0));
-    *seen = Some((Instant::now(), size));
-    size
+/// The display is drawn into the game's own picture by `dx12`: the list is recorded here.
+/// The display's drawing as a list for the game's picture.
+struct Recorder { w: f32, h: f32, list: std::cell::RefCell<Vec<draw::Command>>, text: std::cell::RefCell<Vec<u8>> }
+impl Recorder {
+    fn push(&self, kind: u32, colour: [f32; 4], v: [f32; 6], text: [u32; 2]) {
+        if colour[3] <= 0.0 { return; }
+        self.list.borrow_mut().push(draw::Command { kind, rgba: draw::rgba(colour), v, text });
+    }
 }
-
-/// The display's drawing, on ViceHook's overlay: rectangles and text, in fractions of the window.
-struct Screen<'a> { vh: &'a Vh, w: f32, h: f32 }
-fn rgba(c: [f32; 4]) -> u32 {
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-    b(c[0]) << 24 | b(c[1]) << 16 | b(c[2]) << 8 | b(c[3]).max(1)
-}
-/// Pixels of one em of overlay text at size 1, as PengVIn's overlay has it.
-const EM: f32 = 16.0;
-impl osd::Canvas for Screen<'_> {
+impl osd::Canvas for Recorder {
     fn size(&self) -> (f32, f32) { (self.w, self.h) }
-    fn rect(&self, x: f32, y: f32, w: f32, h: f32, colour: [f32; 4], _round: f32) {
-        if colour[3] <= 0.0 || w <= 0.0 || h <= 0.0 { return; }
-        // SAFETY: a plain call.
-        unsafe { (self.vh.draw_rect)(x / self.w, y / self.h, w / self.w, h / self.h, rgba(colour)) };
-    }
-    fn line(&self, a: (f32, f32), b: (f32, f32), colour: [f32; 4], thick: f32) {
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let t = thick.max(1.0);
-        if dx.abs() < 0.5 || dy.abs() < 0.5 {
-            return self.rect(a.0.min(b.0) - t / 2.0, a.1.min(b.1) - t / 2.0, dx.abs() + t, dy.abs() + t, colour, 0.0);
-        }
-        // no lines on this overlay: a row of small squares
-        let steps = ((dx * dx + dy * dy).sqrt() / (t * 0.7)).ceil().clamp(1.0, 64.0) as i32;
-        for i in 0..=steps {
-            let f = i as f32 / steps as f32;
-            self.rect(a.0 + dx * f - t / 2.0, a.1 + dy * f - t / 2.0, t, t, colour, 0.0);
-        }
-    }
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32, colour: [f32; 4], round: f32) { self.push(draw::RECT, colour, [x, y, w, h, round, 0.0], [0; 2]); }
+    fn line(&self, a: (f32, f32), b: (f32, f32), colour: [f32; 4], thick: f32) { self.push(draw::LINE, colour, [a.0, a.1, b.0, b.1, thick, 0.0], [0; 2]); }
     fn text(&self, x: f32, y: f32, text: &str, size: f32, colour: [f32; 4]) {
-        if text.is_empty() || colour[3] <= 0.0 { return; }
-        // SAFETY: a NUL-ended string for the duration of the call.
-        unsafe { (self.vh.draw_text)(c_text(text).as_ptr(), x / self.w, y / self.h, EM * size / self.h, rgba(colour), 0) };
+        let at = self.text.borrow().len();
+        if text.is_empty() || at + text.len() > draw::MAX_TEXT { return; }
+        self.text.borrow_mut().extend_from_slice(text.as_bytes());
+        self.push(draw::TEXT, colour, [x, y, size, 0.0, 0.0, 0.0], [at as u32, text.len() as u32]);
     }
-    fn measure(&self, text: &str, size: f32) -> (f32, f32) { (osd::segoe_em(text) * EM * size, EM * size * 1.2) }
+    fn measure(&self, text: &str, size: f32) -> (f32, f32) { draw::measure(text, size, self.h) }
 }
 
 /// The time of the last frame, in ms since the mod started: the threads stop a while after it
@@ -382,9 +354,45 @@ fn frame(fpv: &Fpv<Vice>, vh: &Vh) {
     // the menu's arrows, Enter and Escape are not the game's while it is open
     // SAFETY: a plain call; it lasts this frame.
     if fpv.menu_open() { unsafe { (vh.block)(BLOCK_KEYBOARD | BLOCK_PAD_NAV) } }
-    let (w, h) = window();
-    fpv.draw(&Screen { vh, w, h });
+    match dx12::showing() {
+        Some((w, h)) => {
+            let rec = Recorder { w, h, list: Default::default(), text: Default::default() };
+            fpv.draw(&rec);
+            fpv.game.draw_message(&rec);
+            dx12::submit(rec.list.into_inner(), rec.text.into_inner(), [w, h]);
+        }
+        None => {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            if fpv.menu_open() {
+                ONCE.call_once(|| fpv.game.log(&format!("no game picture to draw the menu on yet (hooks: {:?})", dx12::installed())));
+            }
+        }
+    }
+    report(fpv);
     fpv.game.flush();
+}
+
+/// How the drawing is going, in ViceHook's log: once each.
+fn report(fpv: &Fpv<Vice>) {
+    static HOOKS: std::sync::Once = std::sync::Once::new();
+    static DRAWING: std::sync::Once = std::sync::Once::new();
+    if let Some(r) = dx12::installed() {
+        HOOKS.call_once(|| fpv.game.log(&match r {
+            Ok(()) => "Direct3D 12 hooks in: the menu and display are drawn into the game's picture".to_owned(),
+            Err(e) => format!("could not hook Direct3D 12, so there is no menu or display: {e}"),
+        }));
+    }
+    if dx12::drawn() > 0 {
+        DRAWING.call_once(|| fpv.game.log(&format!("drawing on the game's picture, {:?}", dx12::showing())));
+    }
+    if let Some(p) = dx12::take_problem() { fpv.game.log(&p); }
+}
+
+/// Keeps this module loaded for good: the hooks and threads run its code.
+fn pin() -> bool {
+    let mut h: H = std::ptr::null_mut();
+    // SAFETY: FROM_ADDRESS | PIN, with an address inside this module.
+    unsafe { GetModuleHandleExW(4 | 1, script_main as *const u16, &mut h) != 0 }
 }
 
 extern "C" fn script_main() {
@@ -427,6 +435,8 @@ pub extern "system" fn DllMain(module: H, reason: u32, reserved: *mut c_void) ->
                     (vh.script_register)(module, script_main);
                     (vh.key_register)(on_key);
                 }
+                // early, before the game makes its swap chain; not in DllMain itself (it waits for us)
+                std::thread::spawn(|| { if pin() { let _ = dx12::install(); } });
             }
         }
         // a reload, before anything was pinned (the process ending needs nothing)

@@ -214,25 +214,6 @@ impl Osd {
 
 pub fn scale(c: &dyn Canvas) -> f32 { (c.size().1 / 1080.0).max(0.75) }
 
-/// How wide text is in ViceHook's font (Segoe UI Semibold), in its em, for an overlay that cannot
-/// measure: near enough to right-align and centre with.
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub fn segoe_em(text: &str) -> f32 {
-    text.chars().map(|c| match c {
-        ' ' => 0.274,
-        'i' | 'j' | 'l' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' | 'I' => 0.25,
-        'f' | 't' | 'r' | '(' | ')' | '[' | ']' | '-' | '/' | '`' => 0.36,
-        'm' => 0.86,
-        'w' => 0.75,
-        'M' | 'W' | '%' => 0.95,
-        'a'..='z' => 0.566,
-        'A'..='Z' => 0.66,
-        '0'..='9' => 0.57,
-        '<' | '>' | '+' | '=' | '*' | '#' | '?' | '"' | '_' => 0.55,
-        _ => 0.6,
-    }).sum()
-}
-
 /// Text with a shadow around its middle; returns half its size.
 fn label(c: &dyn Canvas, x: f32, y: f32, text: &str, size: f32, colour: Colour) -> (f32, f32) {
     let k = scale(c);
@@ -328,11 +309,6 @@ fn element(c: &dyn Canvas, i: usize, x: f32, y: f32, s: &Show) -> (f32, f32) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    #[test]
-    fn vicehook_text_is_about_as_wide_as_its_font() {
-        let em = segoe_em("The quick brown fox jumps over the lazy dog");
-        assert!((em - 20.764).abs() < 0.2, "{em}");
-    }
     use std::cell::RefCell;
     const WIDE: f32 = 16.0 / 9.0;
     #[test]
