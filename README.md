@@ -71,7 +71,7 @@ Put the throttle down to arm, then up to fly.
 |---|---|---|---|---|
 | Micro whoop (65 mm, 1S) | 25 g | 3.2 : 1 | about 35 km/h | Floaty, the wind throws it around, bounces off walls |
 | 5 inch 6S | 650 g | 9.5 : 1 | about 170 km/h | Fast and punchy freestyle |
-| 10 inch bomber | 3.2 kg | 3 : 1 | about 100 km/h | Heavy and slow to turn. Any crash sets off its bomb; a new one waits where you started |
+| 10 inch bomber | 3.2 kg | 3 : 1 | about 100 km/h | Heavy and slow to turn. After a second in the air its bomb is live, and a crash sets it off; a new one waits where you started |
 
 ### On Linux: make ViceHook draw into the game's picture
 The menu and display are drawn by ViceHook. Under Proton it draws in a window of its own over the game, in software, which looks blurry and doubled. Make a file `ViceHook.ini` beside `ViceHook.dll` (or add to it) with:

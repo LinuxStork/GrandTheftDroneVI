@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.12.1
+
+A few bomber tweaks.
+
+### Fixed
+- **The bomber blew up as soon as it appeared.** Drones started about a metre in the air, so the bomber dropped, hit the ground, and its bomb went off before you had flown.
+  - The bomb now goes live only after the drone has been armed and in the air for a full second without touching anything.
+  - Before that, a hit is only an ordinary crash. Once live, it stays live until it goes off.
+  - A new bomber, or going back to the launch spot, starts with the bomb safe again.
+- **Every drone started too high above the ground.** The start spot was taken from your character's position, which the game gives at the hips, about a metre up.
+  - Drones are now set down on the ground below that spot, resting on their own size.
+  - With no ground within 3 m (on a roof edge, say), they start where they used to.
+
 ## 0.12.0
 
 ### New

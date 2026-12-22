@@ -198,6 +198,9 @@ fn tags(c: &dyn Canvas, tags: &[(V, String, osd::Colour)], (eye, q, fov): (V, si
 }
 
 struct Flight {
+    /// Seconds armed without touching anything; the bomber's bomb is live after one, until a new drone.
+    aloft: f64,
+    bomb_live: bool,
     drone: Drone,
     launch: (V, f64),
     player: Ent,
@@ -453,7 +456,7 @@ impl<G: Game> Fpv<G> {
         let now = Instant::now();
         let mut f = Flight {
             drone: Drone::at(pos, yaw), launch: (pos, yaw), player: me, cam: -1, cam_try: 0, cam_made: now,
-            cam_ok: false, last: now, armed: false, crashed: None, throttle: 0.0, sticks: Input::default(), time: 0.0, trip: 0.0, top_speed: 0.0, g: 1.0, vel: [0.0; 3], knocks: (0, 0.0), wind: [0.0; 3], open: 0.0, weather: (0.0, 0.0),
+            cam_ok: false, last: now, armed: false, crashed: None, throttle: 0.0, sticks: Input::default(), time: 0.0, trip: 0.0, top_speed: 0.0, g: 1.0, vel: [0.0; 3], knocks: (0, 0.0), aloft: 0.0, bomb_live: false, wind: [0.0; 3], open: 0.0, weather: (0.0, 0.0),
             taken: Some(Taken { e, lifted: false, obeys: None, asked: 0.0, got: 0.0, pos, extra: [0.0; 3], plain_view, log_at: now, logs: 0, muted: None }),
         };
         if !self.make_cam(&mut f) { self.say("FPV: the game gave no camera."); return true; }
@@ -583,10 +586,14 @@ impl<G: Game> Fpv<G> {
         let yaw = rot[2];
         let mut from = add(at, [-yaw.sin() * 1.5, yaw.cos() * 1.5, 0.2]);
         if self.ray(at, from, me).is_some() { from = add(at, [0.0, 0.0, 1.2]); }
+        // the player's position is at the hips: set it down on the ground below, sitting on its own size
+        if let Some((ground, _)) = self.ray(from, add(from, [0.0, 0.0, -3.0]), me) {
+            from = add(ground, [0.0, 0.0, self.frame().radius + 0.02]);
+        }
         let now = Instant::now();
         let mut f = Flight {
             drone: Drone::at(from, yaw), launch: (from, yaw), player: me, cam: -1, cam_try: 0, cam_made: now,
-            cam_ok: false, last: now, armed: false, crashed: None, throttle: 0.0, sticks: Input::default(), time: 0.0, trip: 0.0, top_speed: 0.0, g: 1.0, vel: [0.0; 3], knocks: (0, 0.0), wind: [0.0; 3], open: 0.0, weather: (0.0, 0.0), taken: None,
+            cam_ok: false, last: now, armed: false, crashed: None, throttle: 0.0, sticks: Input::default(), time: 0.0, trip: 0.0, top_speed: 0.0, g: 1.0, vel: [0.0; 3], knocks: (0, 0.0), aloft: 0.0, bomb_live: false, wind: [0.0; 3], open: 0.0, weather: (0.0, 0.0), taken: None,
         };
         if !self.make_cam(&mut f) { return self.say("FPV: the game gave no camera."); }
         self.run(FREEZE, &[me[0], me[1], 1]);
@@ -665,13 +672,14 @@ impl<G: Game> Fpv<G> {
 
         if std::mem::take(&mut s.reset) && own {
             f.drone = Drone::at(f.launch.0, f.launch.1);
-            (f.armed, f.crashed) = (false, None);
+            (f.armed, f.crashed, f.bomb_live) = (false, None, false);
             (f.time, f.trip, f.top_speed) = (0.0, 0.0, 0.0);
         }
         if f.crashed.is_some_and(|t| t.elapsed().as_secs_f32() > 1.5) && i.throttle < 0.05 {
             // a bomber is gone: a new one where it took off
             if self.frame().bomb {
                 f.drone = Drone::at(f.launch.0, f.launch.1);
+                f.bomb_live = false;
             } else {
                 let up = self.ray(f.drone.pos, add(f.drone.pos, [0.0, 0.0, 0.8]), f.player).is_none();
                 f.drone = Drone::at(add(f.drone.pos, [0.0, 0.0, if up { 0.5 } else { 0.0 }]), f.drone.yaw());
@@ -697,20 +705,33 @@ impl<G: Game> Fpv<G> {
         if own { f.drone.step(i, f.armed, tune, dt); }
         let moved = add(f.drone.pos, mul(before, -1.0));
         let far = len(moved);
+        let mut touched = false;
         if far > 1e-6 {
             let end = add(before, mul(moved, (far + frame.radius) / far));
             if let Some((at, normal)) = self.ray(before, end, f.player) {
                 let normal = if dot(normal, moved) > 0.0 { mul(normal, -1.0) } else { normal };
                 let speed = f.drone.hit(at, normal, frame.radius);
+                touched = true;
                 if speed > 1.5 { f.knocks = (f.knocks.0 + 1, speed); }
                 if speed > frame.crash && f.crashed.is_none() {
                     f.crashed = Some(Instant::now());
                     f.armed = false;
-                    if frame.bomb { self.bomb(at); }
+                    if frame.bomb && f.bomb_live {
+                        self.bomb(at);
+                        f.bomb_live = false;
+                    } else if frame.bomb {
+                        self.log("bomber: crashed before its bomb was live (not a second in the air yet)");
+                    }
                     // a crash tumbles it
                     f.drone.spin = [speed * 0.4, -speed * 0.3, speed * 0.2];
                 }
             }
+        }
+        // the bomb goes live after a second in the air, so taking off (or landing on the spot) is safe
+        f.aloft = if f.armed && !touched { f.aloft + dt } else { 0.0 };
+        if f.aloft > 1.0 && !f.bomb_live && frame.bomb {
+            f.bomb_live = true;
+            self.log("bomber: bomb live");
         }
 
         if f.armed {

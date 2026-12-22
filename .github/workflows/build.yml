@@ -1,5 +1,5 @@
 # Tests and builds the mod for PengVIn (Linux) and as a ViceHook plugin (Vodka, LARP, Windows).
-# Pushing a tag like v0.12.0 also makes a release with both zips.
+# Pushing a tag like v0.12.1 also makes a release with both zips.
 name: build
 on:
   push:
