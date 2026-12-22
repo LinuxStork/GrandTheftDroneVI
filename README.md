@@ -1,5 +1,7 @@
 # Grand Theft Drone VI
 
+<p align="center"><img src="logo.jpeg" alt="Grand Theft Drone VI logo" width="320"></p>
+
 Real FPV for GTA VI on [PengVIn](https://radicle.network/nodes/iris.radicle.network/rad%3Az2K8fticzSEZb5PF9YDFk2GHY3V3b), and on Vodka and LARP through ViceHook (Linux and Windows). Fly with your own RC radio or a gamepad, in free roam and in the game's drone races.
 
 - Three drones with real-world numbers: a 25 g micro whoop, a 6S 5 inch, and a 3.2 kg 10 inch bomber that explodes when it crashes
